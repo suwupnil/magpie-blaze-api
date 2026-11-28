@@ -47,7 +47,7 @@ export function protocolForModel(id, opts = {}) {
 export function isReasoningModel(id) {
   const s = String(id || "").toLowerCase();
   if (!s || s.includes("non-reasoning") || s.startsWith("tavily-")) return false;
-  const bare = s.replace(/^(free|tokv2|payg|pro|anti|rel|cred)\//, "");
+  const bare = s.replace(/^(free|tokv2|payg|pro|anti|rel|cred)\//, "").replace(/^relay-/, "");
   if (
     /^(claude-(3\.7|4|5|opus|sonnet|haiku|fable))/.test(bare) ||
     /^(gpt-[56]|(openai-)?gpt-oss|o[134]($|[-.])|codex)/.test(bare) ||
@@ -126,7 +126,7 @@ export function formatModelName(id) {
       return part ? part.charAt(0).toUpperCase() + part.slice(1) : part;
     })
     .join(" ")
-    .replace(/\b(\d+)\s+(\d+)\b/g, "$1.$2");
+    .replace(/(?<![.\d])(\d+)\s+(?!0\d)(\d{1,2})\b(?![.\d])/g, "$1.$2");
 
   if (prefix === "free") return `${formatted} (Free)`;
   if (prefix === "tokv2") return `${formatted} (TokV2)`;
@@ -174,7 +174,7 @@ export function isEligibleModel(raw, opts = {}) {
     return false;
   }
 
-  const scope = opts.scope || "all";
+  const scope = opts.scope || "available";
   if (scope === "free") {
     return isFree;
   }

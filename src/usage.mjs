@@ -60,8 +60,15 @@ export function parseUsagePayload(raw, now = Date.now()) {
   const root = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   const u = root.data && typeof root.data === "object" && !Array.isArray(root.data) ? root.data : root;
 
+  const quotas = u.quotas && typeof u.quotas === "object" && !Array.isArray(u.quotas) ? u.quotas : {};
+
   const balanceUsd = num(
-    u.balance_usd ?? u.balanceUsd ?? u.payg_balance_usd ?? u.paygBalanceUsd ?? u.balance,
+    u.balance_usd ??
+      u.balanceUsd ??
+      u.payg_balance_usd ??
+      u.paygBalanceUsd ??
+      u.balance ??
+      quotas.payg?.remaining_usd,
   );
   const rawPlan =
     typeof u.plan === "object" && u.plan !== null
@@ -81,7 +88,8 @@ export function parseUsagePayload(raw, now = Date.now()) {
       u.tokens_used ??
       u.tokensUsed ??
       u.used_tokens ??
-      u.used,
+      u.used ??
+      quotas.token_plan?.used,
   );
   const tokenLimit = num(
     u.effective_token_limit ??
@@ -92,7 +100,8 @@ export function parseUsagePayload(raw, now = Date.now()) {
       u.dailyLimit ??
       u.daily_token_limit ??
       u.dailyTokenLimit ??
-      u.limit,
+      u.limit ??
+      quotas.token_plan?.limit,
   );
   const unlimited = Boolean(u.unlimited);
   const resetsAt = str(u.resets_at ?? u.resetsAt) ?? nextUtcMidnight(now);
@@ -151,7 +160,8 @@ export function parseUsagePayload(raw, now = Date.now()) {
       u.vaultBalance ??
       u.bank_tokens ??
       u.bankTokens ??
-      u.token_vault?.balance,
+      u.token_vault?.balance ??
+      quotas.vault?.balance,
   );
   if (vaultTokens !== undefined && vaultTokens > 0) {
     windows.push({
@@ -162,15 +172,44 @@ export function parseUsagePayload(raw, now = Date.now()) {
     });
   }
 
+  const bonusTokens = num(
+    u.tok_bonus_tokens ??
+      u.tokBonusTokens ??
+      u.bonus_tokens ??
+      u.bonusTokens ??
+      quotas.bonus?.balance,
+  );
+  if (bonusTokens !== undefined && bonusTokens > 0) {
+    windows.push({
+      name: "Bonus tokens",
+      balance: bonusTokens,
+      unit: "tokens",
+      aside: true,
+    });
+  }
+
   const tokensV2 = num(
-    u.tokens_v2_balance ??
+    u.tok_v2_tokens ??
+      u.tokV2Tokens ??
+      u.tokens_v2_balance ??
       u.tokensV2Balance ??
       u.tokv2_balance ??
       u.tokv2Balance ??
       u.tokens_v2?.balance ??
-      u.tokv2?.balance,
+      u.tokv2?.balance ??
+      quotas.tokv2?.remaining,
   );
-  if (tokensV2 !== undefined && tokensV2 > 0) {
+  const tokv2Used = num(quotas.tokv2?.used);
+  const tokv2Limit = num(quotas.tokv2?.limit);
+  if (tokv2Limit !== undefined && tokv2Limit > 0 && tokv2Used !== undefined && tokv2Used >= 0) {
+    windows.push({
+      name: "Tokens V2",
+      amount: tokv2Used,
+      limit: tokv2Limit,
+      unit: "tokens",
+      aside: true,
+    });
+  } else if (tokensV2 !== undefined && tokensV2 > 0) {
     windows.push({
       name: "Tokens V2",
       balance: tokensV2,
@@ -179,8 +218,25 @@ export function parseUsagePayload(raw, now = Date.now()) {
     });
   }
 
-  const credits = num(u.credits_balance ?? u.creditsBalance);
-  if (credits !== undefined && credits > 0) {
+  const directCredits = num(u.credits_balance ?? u.creditsBalance ?? quotas.credits?.remaining);
+  const requestCredits = num(u.request_credits ?? u.requestCredits);
+  const planCredits = num(u.plan_credits ?? u.planCredits);
+  const credits =
+    directCredits !== undefined && directCredits > 0
+      ? directCredits
+      : (requestCredits !== undefined && requestCredits > 0 ? requestCredits : 0) +
+        (planCredits !== undefined && planCredits > 0 ? planCredits : 0);
+  const creditsUsed = num(quotas.credits?.used);
+  const creditsLimit = num(quotas.credits?.limit);
+  if (creditsLimit !== undefined && creditsLimit > 0 && creditsUsed !== undefined && creditsUsed >= 0) {
+    windows.push({
+      name: "Credits",
+      amount: creditsUsed,
+      limit: creditsLimit,
+      unit: "credits",
+      aside: true,
+    });
+  } else if (credits > 0) {
     windows.push({
       name: "Credits",
       balance: credits,

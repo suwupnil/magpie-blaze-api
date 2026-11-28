@@ -48,7 +48,7 @@ function effectiveOptions(auth, provider, pluginOpts, defaultBaseURL) {
     ? meta.scope
     : ["all", "available", "free"].includes(pluginOpts.scope)
       ? pluginOpts.scope
-      : "all";
+      : "available";
 
   const protocol =
     pluginOpts.protocol === "chat" || meta.protocol === "chat" ? "chat" : "auto";
@@ -108,7 +108,7 @@ export async function BlazeApiPlugin(input = {}, options = {}) {
         {
           type: "api",
           label: "BlazeAPI Key",
-          placeholder: "sk-…",
+          placeholder: "blaze-…",
         },
         {
           type: "api",
@@ -118,7 +118,7 @@ export async function BlazeApiPlugin(input = {}, options = {}) {
               type: "password",
               key: "apiKey",
               message: "BlazeAPI API key",
-              placeholder: "sk-…",
+              placeholder: "blaze-…",
               validate: (v) => (v && v.trim() ? undefined : "API key is required"),
             },
             {
@@ -127,14 +127,14 @@ export async function BlazeApiPlugin(input = {}, options = {}) {
               message: "Model catalog scope",
               options: [
                 {
-                  label: "All chat models (recommended)",
-                  value: "all",
-                  hint: "Full catalog; unlocks automatically when you top up",
+                  label: "Available for account (recommended)",
+                  value: "available",
+                  hint: "Only models your current balance/plan can call; paid models appear when you top up",
                 },
                 {
-                  label: "Available for account only",
-                  value: "available",
-                  hint: "Only models your current balance/plan can call now",
+                  label: "All chat models",
+                  value: "all",
+                  hint: "Full catalog including PAYG models even with $0 balance",
                 },
                 {
                   label: "Free models only",
@@ -183,9 +183,12 @@ export async function BlazeApiPlugin(input = {}, options = {}) {
             }
 
             const targetBase = customBaseURL || defaultBaseURL;
+            const defaultScope = ["all", "available", "free"].includes(mergedOpts.scope)
+              ? mergedOpts.scope
+              : "available";
             const scope = ["all", "available", "free"].includes(obj.scope)
               ? obj.scope
-              : "all";
+              : defaultScope;
 
             const usage = await fetchBlazeUsage({
               baseURL: targetBase,
@@ -226,7 +229,9 @@ export async function BlazeApiPlugin(input = {}, options = {}) {
             const accountId =
               user || (plan ? `${plan} (${maskKey(apiKey)})` : maskKey(apiKey));
             const metadata = {};
-            if (scope !== "all") metadata.scope = scope;
+            if (scope !== "available" || (obj.scope && obj.scope !== defaultScope)) {
+              metadata.scope = scope;
+            }
             if (customBaseURL && customBaseURL !== DEFAULT_BASE_URL) {
               metadata.baseURL = customBaseURL;
             }

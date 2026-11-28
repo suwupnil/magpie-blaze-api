@@ -51,7 +51,7 @@
       "zh": "BlazeAPI 统一网关：支持 Claude、GPT、Gemini、DeepSeek 等 200+ 模型及免费额度。"
     },
     "options": {
-      "scope": "all",
+      "scope": "available",
       "protocol": "auto",
       "providerRouting": "",
       "includeSearchModels": true,

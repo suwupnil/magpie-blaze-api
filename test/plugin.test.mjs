@@ -62,6 +62,7 @@ test("entry exports conform to Magpie, OpenCode 1.x, and OpenCode 2.x", () => {
   assert.equal(pkg.exports["./server"], undefined);
   assert.ok(pkg.magpie.icon.startsWith("data:image/svg+xml"));
   assert.ok(Buffer.byteLength(pkg.magpie.icon, "utf8") < 1024 * 1024);
+  assert.equal(pkg.magpie.options.scope, "available");
 });
 
 test("normalizeBaseURL validates and normalizes URLs", () => {
@@ -96,6 +97,7 @@ test("protocolForModel and isReasoningModel classify BlazeAPI families", () => {
   assert.equal(isReasoningModel("magistral-small-2509"), true);
   assert.equal(isReasoningModel("nvidia-nemotron-3-nano-30b-a3b"), true);
   assert.equal(isReasoningModel("grok-4.20-0309-reasoning"), true);
+  assert.equal(isReasoningModel("relay-deepseek-v4.1-flash-1017-exc"), true);
   assert.equal(isReasoningModel("grok-4.20-0309-non-reasoning"), false);
   assert.equal(isReasoningModel("tavily-search"), false);
   assert.equal(isReasoningModel("gpt-4o"), false);
@@ -107,6 +109,10 @@ test("formatModelName formats BlazeAPI model IDs cleanly", () => {
   assert.equal(formatModelName("tokv2/claude-sonnet-5"), "Claude Sonnet 5 (TokV2)");
   assert.equal(formatModelName("openai-gpt-oss-120b"), "OpenAI GPT OSS 120b");
   assert.equal(formatModelName("nvidia-nemotron-3-nano-30b-a3b"), "NVIDIA Nemotron 3 Nano 30b A3b");
+  assert.equal(formatModelName("qwen3.8-2.4t-a95b"), "Qwen3.8 2.4t A95b");
+  assert.equal(formatModelName("minimax-m3-1-flash"), "MiniMax M3.1 Flash");
+  assert.equal(formatModelName("free/allam-2-7b"), "Allam 2 7b (Free)");
+  assert.equal(formatModelName("free/deepseek-r1-0528-qwen3-8b"), "DeepSeek R1 0528 Qwen3 8b (Free)");
 });
 
 test("config hook populates seed catalog without overwriting existing user config", async () => {
@@ -222,6 +228,10 @@ test("transformCatalogModels filters types, status, scopes, pricing, and prototy
   assert.equal(cheapest["claude-opus-5-5"].cost.input, 0.5);
   assert.equal(cheapest["claude-opus-5-5"].cost.output, 2.5);
 
+  const defaultScope = transformCatalogModels(raw, DEFAULT_BASE_URL);
+  assert.equal("claude-opus-5-5" in defaultScope, false);
+  assert.equal("free/deepseek-v4.1-flash" in defaultScope, true);
+
   const avail = transformCatalogModels(raw, DEFAULT_BASE_URL, { scope: "available" });
   assert.equal("claude-opus-5-5" in avail, false);
   assert.equal("free/deepseek-v4.1-flash" in avail, true);
@@ -278,6 +288,73 @@ test("parseUsagePayload maps PAYG, free tier, unlimited, RPM, vault, and tokens_
   assert.equal(nested.windows[1].balance, 30000);
   assert.equal(nested.windows[2].name, "Tokens V2");
   assert.equal(nested.windows[2].balance, 120000);
+
+  const liveShape = parseUsagePayload(
+    {
+      plan: "free",
+      username: "devuser",
+      tokens_used_today: 554,
+      token_limit: 550000,
+      vault_tokens: 1000,
+      balance_usd: 0,
+      request_credits: 3,
+      plan_credits: 7,
+      tok_bonus_tokens: 25000,
+      tok_v2_tokens: 40000,
+      quotas: {
+        token_plan: { used: 554, limit: 550000, remaining: 549446, reset: "daily" },
+      },
+    },
+    now,
+  );
+  assert.equal(liveShape.plan, "Free");
+  assert.equal(liveShape.user, "devuser");
+  assert.equal(liveShape.balance, "$0.00");
+  assert.equal(liveShape.windows[0].amount, 554);
+  assert.equal(liveShape.windows[0].limit, 550000);
+  assert.equal(liveShape.windows[1].name, "Token vault");
+  assert.equal(liveShape.windows[1].balance, 1000);
+  assert.equal(liveShape.windows[2].name, "Bonus tokens");
+  assert.equal(liveShape.windows[2].balance, 25000);
+  assert.equal(liveShape.windows[3].name, "Tokens V2");
+  assert.equal(liveShape.windows[3].balance, 40000);
+  assert.equal(liveShape.windows[4].name, "Credits");
+  assert.equal(liveShape.windows[4].balance, 10);
+
+  const quotasFallback = parseUsagePayload(
+    {
+      plan: "starter",
+      quotas: {
+        token_plan: { used: 100, limit: 100000 },
+        payg: { remaining_usd: 2.5 },
+        tokv2: { remaining: 5000 },
+        credits: { remaining: 4 },
+        bonus: { balance: 1500 },
+        vault: { balance: 2000 },
+      },
+    },
+    now,
+  );
+  assert.equal(quotasFallback.balance, "$2.50");
+  assert.equal(quotasFallback.windows.length, 5);
+  assert.equal(quotasFallback.windows[0].aside, true);
+
+  const meteredQuotas = parseUsagePayload(
+    {
+      plan: "pro",
+      quotas: {
+        tokv2: { used: 25000, limit: 100000, remaining: 75000 },
+        credits: { used: 3, limit: 20, remaining: 17 },
+      },
+    },
+    now,
+  );
+  assert.equal(meteredQuotas.windows[0].name, "Tokens V2");
+  assert.equal(meteredQuotas.windows[0].amount, 25000);
+  assert.equal(meteredQuotas.windows[0].limit, 100000);
+  assert.equal(meteredQuotas.windows[1].name, "Credits");
+  assert.equal(meteredQuotas.windows[1].amount, 3);
+  assert.equal(meteredQuotas.windows[1].limit, 20);
 });
 
 test("full integration with mock BlazeAPI HTTP server (auth, loader, fetch, usage, models, failover)", async () => {
