@@ -1,0 +1,63 @@
+{
+  "name": "opencode-blazeapi-auth",
+  "version": "0.1.0",
+  "description": "OpenCode & Magpie provider plugin for BlazeAPI (Claude, GPT, Gemini, DeepSeek, Grok, Kimi, Qwen & 200+ models via OpenAI & Anthropic APIs)",
+  "homepage": "https://blazeapi.org",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": {
+    ".": "./opencode2.mjs",
+    "./server": "./opencode.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "opencode-provider",
+    "magpie",
+    "magpie-plugin",
+    "blazeapi",
+    "blaze-api",
+    "provider",
+    "auth"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/suwupnil/blaze-api-magpie.git"
+  },
+  "bugs": {
+    "url": "https://github.com/suwupnil/blaze-api-magpie/issues"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "lint": "node --check index.mjs opencode.mjs opencode2.mjs src/*.mjs test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "magpie": {
+    "name": "BlazeAPI",
+    "icon": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%20fill%3D%22none%22%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2214%22%20fill%3D%22%23111113%22%2F%3E%3Cpath%20d%3D%22M35.5%2011C36.6%2019.2%2044%2023.6%2044%2033.4C44%2042.3%2037.6%2049%2029.8%2049C22.4%2049%2017%2043.3%2017%2035.8C17%2029.5%2021.1%2024.8%2024.8%2021.2C24.5%2025.1%2026.2%2027.6%2028.4%2028.4C26.9%2022.7%2029.7%2015.6%2035.5%2011Z%22%20fill%3D%22url(%23g)%22%2F%3E%3Cpath%20d%3D%22M31.6%2028.2C34.2%2031.8%2036.2%2034.4%2036.2%2038.2C36.2%2041.9%2033.4%2044.8%2029.9%2044.8C26.7%2044.8%2024.3%2042.3%2024.3%2038.9C24.3%2035.6%2027.1%2032.8%2031.6%2028.2Z%22%20fill%3D%22%23FFF7ED%22%2F%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%2217%22%20y1%3D%2211%22%20x2%3D%2244%22%20y2%3D%2249%22%20gradientUnits%3D%22userSpaceOnUse%22%3E%3Cstop%20stop-color%3D%22%23FB923C%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23EA580C%22%2F%3E%3C/linearGradient%3E%3C/defs%3E%3C/svg%3E",
+    "maxConcurrency": 8,
+    "summary": {
+      "en": "BlazeAPI provider for Claude, GPT, Gemini, DeepSeek and 200+ models via OpenAI & Anthropic APIs.",
+      "zh": "BlazeAPI 统一网关：支持 Claude、GPT、Gemini、DeepSeek 等 200+ 模型及免费额度。"
+    },
+    "options": {
+      "scope": "all",
+      "protocol": "auto",
+      "providerRouting": "",
+      "includeSearchModels": true,
+      "includeTokV2": true,
+      "includeFree": true
+    }
+  }
+}
