@@ -1,5 +1,5 @@
 {
-  "name": "magpie-blazeapi-auth",
+  "name": "magpie-blaze-api",
   "version": "0.1.0",
   "description": "OpenCode & Magpie provider plugin for BlazeAPI (Claude, GPT, Gemini, DeepSeek, Grok, Kimi, Qwen & 200+ models via OpenAI & Anthropic APIs)",
   "homepage": "https://blazeapi.org",
@@ -30,10 +30,10 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/suwupnil/blaze-api-magpie.git"
+    "url": "git+https://github.com/suwupnil/magpie-blaze-api.git"
   },
   "bugs": {
-    "url": "https://github.com/suwupnil/blaze-api-magpie/issues"
+    "url": "https://github.com/suwupnil/magpie-blaze-api/issues"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",

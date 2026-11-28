@@ -29,7 +29,7 @@ A full-fledged provider plugin for [**magpie**](https://usemagpie.ai) and [**Ope
 From npm (searchable in Magpie's Discover → Plugins):
 
 ```sh
-magpie plugin add magpie-blazeapi-auth
+magpie plugin add magpie-blaze-api
 magpie plugin login blazeapi
 ```
 
@@ -43,7 +43,7 @@ magpie plugin login blazeapi
 From a local clone:
 
 ```sh
-git clone https://github.com/suwupnil/blaze-api-magpie.git
+git clone https://github.com/suwupnil/magpie-blaze-api.git
 magpie plugin add ./blaze-api-magpie
 magpie plugin login blazeapi
 ```
