@@ -17,6 +17,7 @@ export const DEFAULT_NON_TOOL_PATTERNS = [
   "tavily-*",
   "llama-guard-*",
   "*-guard-*",
+  "*-guard",
   "compound-beta*",
   "groq/compound*",
 ];

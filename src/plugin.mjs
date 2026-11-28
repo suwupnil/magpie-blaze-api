@@ -233,10 +233,13 @@ export async function BlazeApiPlugin(input = {}, options = {}) {
   };
 
   const rawDiagPort = mergedOpts.diagnosticsPort;
-  const diagnosticsPort =
-    rawDiagPort !== undefined && rawDiagPort !== null && Number.isInteger(Number(rawDiagPort))
-      ? Number(rawDiagPort)
-      : DEFAULT_DIAGNOSTICS_PORT;
+  const hasCustomDiagPort =
+    rawDiagPort !== undefined &&
+    rawDiagPort !== null &&
+    String(rawDiagPort).trim() !== "" &&
+    Number.isInteger(Number(rawDiagPort)) &&
+    Number(rawDiagPort) >= 0;
+  const diagnosticsPort = hasCustomDiagPort ? Number(rawDiagPort) : DEFAULT_DIAGNOSTICS_PORT;
   const shouldStartDiagnostics =
     mergedOpts.enableDiagnosticsServer === true ||
     (Boolean(input?.magpie) &&
@@ -250,7 +253,7 @@ export async function BlazeApiPlugin(input = {}, options = {}) {
       now,
       getContext: () => {
         const stored =
-          lastActiveAccount || readMagpieStoredAccount(mergedOpts.authFilePath);
+          readMagpieStoredAccount(mergedOpts.authFilePath) || lastActiveAccount;
         const auth = stored?.auth || null;
         const opts = effectiveOptions(
           auth,
@@ -515,13 +518,13 @@ export async function BlazeApiPlugin(input = {}, options = {}) {
         ]);
 
         try {
-          const { models } = await fetchBlazeModels({
+          const { models, rawCount } = await fetchBlazeModels({
             baseURL: acc.baseURL,
             apiKey,
             fetchImpl,
             opts: acc,
           });
-          if (Object.keys(models).length > 0) {
+          if (Object.keys(models).length > 0 || rawCount > 0) {
             rememberModels(cacheKey, models);
             return models;
           }

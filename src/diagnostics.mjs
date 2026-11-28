@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -37,9 +38,9 @@ export function readMagpieStoredAccount(authFilePath = defaultMagpieAuthPath()) 
   try {
     const raw = JSON.parse(readFileSync(authFilePath, "utf8"));
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-    const keys = Object.keys(raw).filter(
-      (k) => k === PROVIDER_ID || k.startsWith(`${PROVIDER_ID}#`),
-    );
+    const keys = Object.keys(raw)
+      .filter((k) => k === PROVIDER_ID || k.startsWith(`${PROVIDER_ID}#`))
+      .sort((a, b) => (a === PROVIDER_ID ? -1 : b === PROVIDER_ID ? 1 : a < b ? -1 : a > b ? 1 : 0));
     for (const k of keys) {
       const entry = raw[k];
       if (!entry || typeof entry !== "object") continue;
@@ -526,25 +527,38 @@ const DIAGNOSTICS_JS = `(() => {
   let state = null;
   let timer = null;
 
+  function applyThemePayload(theme) {
+    if (!theme || typeof theme !== "object") return;
+    if (theme.dark === true) document.documentElement.dataset.theme = "dark";
+    else if (theme.dark === false) document.documentElement.dataset.theme = "light";
+    if (theme.tokens && typeof theme.tokens === "object") {
+      for (const [k, v] of Object.entries(theme.tokens)) {
+        if (typeof v === "string" && /^[a-z0-9-]+$/i.test(k)) {
+          document.documentElement.style.setProperty("--magpie-" + k, v);
+        }
+      }
+    }
+  }
+
   function applyThemeFromHash() {
     try {
       const hash = location.hash.startsWith("#") ? location.hash.slice(1) : "";
       if (!hash) return;
       const params = new URLSearchParams(hash);
       const dark = params.get("dark");
-      if (dark === "1") document.documentElement.dataset.theme = "dark";
-      else if (dark === "0") document.documentElement.dataset.theme = "light";
       const tokensRaw = params.get("tokens");
-      if (tokensRaw) {
-        const tokens = JSON.parse(tokensRaw);
-        for (const [k, v] of Object.entries(tokens || {})) {
-          if (typeof v === "string" && /^[a-z0-9-]+$/i.test(k)) {
-            document.documentElement.style.setProperty("--magpie-" + k, v);
-          }
-        }
-      }
+      applyThemePayload({
+        dark: dark === "1" ? true : dark === "0" ? false : undefined,
+        tokens: tokensRaw ? JSON.parse(tokensRaw) : undefined,
+      });
     } catch {}
   }
+
+  window.addEventListener("message", (e) => {
+    if (e.source === parent && e.data?.magpie === 1 && e.data?.event === "theme") {
+      applyThemePayload(e.data.data);
+    }
+  });
 
   function esc(v) {
     return String(v ?? "")
@@ -744,7 +758,15 @@ const DIAGNOSTICS_JS = `(() => {
     const entries = Object.entries(d.options || {});
     $("optionsBody").innerHTML = entries
       .map(([k, v]) => {
-        const val = Array.isArray(v) ? (v.length ? v.join(", ") : "—") : v === "" ? "—" : String(v);
+        const val = Array.isArray(v)
+          ? v.length
+            ? v.join(", ")
+            : "—"
+          : v && typeof v === "object"
+            ? JSON.stringify(v)
+            : v === ""
+              ? "—"
+              : String(v);
         return '<div class="opt-kv"><div class="opt-k">' + esc(k) + '</div><div class="opt-v">' + esc(val) + "</div></div>";
       })
       .join("");
@@ -753,7 +775,12 @@ const DIAGNOSTICS_JS = `(() => {
   async function load() {
     $("refreshBtn").disabled = true;
     const scope = $("scopeSelect").value;
-    const url = scope ? "api/diagnostics?scope=" + encodeURIComponent(scope) : "api/diagnostics";
+    const token = document.body?.dataset?.token || "";
+    const qs = new URLSearchParams();
+    if (scope) qs.set("scope", scope);
+    if (token) qs.set("t", token);
+    const qStr = qs.toString();
+    const url = qStr ? "api/diagnostics?" + qStr : "api/diagnostics";
     try {
       const res = await fetch(url, { cache: "no-store" });
       const data = await res.json();
@@ -801,13 +828,37 @@ function isLoopbackHostHeader(hostHeader) {
   );
 }
 
+function isSameLoopbackOrigin(origin, boundPort) {
+  if (!origin || typeof origin !== "string") return false;
+  try {
+    const u = new URL(origin);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    const host = u.hostname.toLowerCase();
+    const port = u.port ? Number(u.port) : u.protocol === "https:" ? 443 : 80;
+    return (host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]") && port === boundPort;
+  } catch {
+    return false;
+  }
+}
+
 export function startDiagnosticsServer({
   port = DEFAULT_DIAGNOSTICS_PORT,
   getContext,
   fetchImpl = fetch,
   now = Date.now,
 } = {}) {
-  const listenPort = Number.isInteger(Number(port)) && Number(port) >= 0 ? Number(port) : DEFAULT_DIAGNOSTICS_PORT;
+  const validPort =
+    port !== undefined &&
+    port !== null &&
+    String(port).trim() !== "" &&
+    Number.isInteger(Number(port)) &&
+    Number(port) >= 0;
+  const listenPort = validPort ? Number(port) : DEFAULT_DIAGNOSTICS_PORT;
+  const pageToken = randomBytes(16).toString("hex");
+  const htmlWithToken = DIAGNOSTICS_HTML.replace("<body>", `<body data-token="${pageToken}">`);
+
+  let boundPort = listenPort;
+  let listenError = null;
 
   const server = http.createServer(async (req, res) => {
     if (!isLoopbackHostHeader(req.headers.host || "")) {
@@ -826,6 +877,29 @@ export function startDiagnosticsServer({
 
     const url = new URL(req.url || "/", "http://127.0.0.1");
     const pathname = url.pathname;
+    const origin = req.headers.origin;
+    const isApi = pathname.startsWith("/api/");
+
+    if (origin === "null") {
+      if (isApi && url.searchParams.get("t") !== pageToken) {
+        res.statusCode = 403;
+        res.setHeader("content-type", "text/plain; charset=utf-8");
+        res.end("Forbidden");
+        return;
+      }
+      res.setHeader("access-control-allow-origin", "null");
+      res.setHeader("vary", "Origin");
+    } else if (typeof origin === "string") {
+      if (isSameLoopbackOrigin(origin, boundPort)) {
+        res.setHeader("access-control-allow-origin", origin);
+        res.setHeader("vary", "Origin");
+      } else if (isApi) {
+        res.statusCode = 403;
+        res.setHeader("content-type", "text/plain; charset=utf-8");
+        res.end("Forbidden");
+        return;
+      }
+    }
 
     res.setHeader("cache-control", "no-store");
     res.setHeader("x-content-type-options", "nosniff");
@@ -833,7 +907,7 @@ export function startDiagnosticsServer({
     if (pathname === "/" || pathname === "/index.html") {
       res.statusCode = 200;
       res.setHeader("content-type", "text/html; charset=utf-8");
-      res.end(req.method === "HEAD" ? "" : DIAGNOSTICS_HTML);
+      res.end(req.method === "HEAD" ? "" : htmlWithToken);
       return;
     }
 
@@ -854,7 +928,7 @@ export function startDiagnosticsServer({
     if (pathname === "/api/health") {
       res.statusCode = 200;
       res.setHeader("content-type", "application/json; charset=utf-8");
-      res.end(JSON.stringify({ ok: true, plugin: "magpie-blaze-api" }));
+      res.end(req.method === "HEAD" ? "" : JSON.stringify({ ok: true, plugin: "magpie-blaze-api" }));
       return;
     }
 
@@ -876,11 +950,11 @@ export function startDiagnosticsServer({
         });
         res.statusCode = 200;
         res.setHeader("content-type", "application/json; charset=utf-8");
-        res.end(JSON.stringify(data));
+        res.end(req.method === "HEAD" ? "" : JSON.stringify(data));
       } catch (err) {
         res.statusCode = 500;
         res.setHeader("content-type", "application/json; charset=utf-8");
-        res.end(JSON.stringify({ ok: false, error: err?.message || String(err) }));
+        res.end(req.method === "HEAD" ? "" : JSON.stringify({ ok: false, error: err?.message || String(err) }));
       }
       return;
     }
@@ -889,9 +963,6 @@ export function startDiagnosticsServer({
     res.setHeader("content-type", "text/plain; charset=utf-8");
     res.end("Not Found");
   });
-
-  let boundPort = listenPort;
-  let listenError = null;
 
   const ready = new Promise((resolve) => {
     server.once("error", (err) => {

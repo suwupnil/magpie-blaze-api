@@ -12,10 +12,13 @@
 
     const theme = await window.magpie.ready;
     const opts = (await window.magpie.options?.get?.().catch(() => ({}))) || {};
-    const port =
-      opts.diagnosticsPort !== undefined && opts.diagnosticsPort !== null
-        ? Number(opts.diagnosticsPort)
+    const rawPort = opts.diagnosticsPort;
+    const parsedPort =
+      rawPort !== undefined && rawPort !== null && String(rawPort).trim() !== ""
+        ? Number(rawPort)
         : 3489;
+    const port =
+      Number.isInteger(parsedPort) && parsedPort >= 0 ? parsedPort : 3489;
 
     if (port === 0) {
       setStatus("BlazeAPI diagnostics server is disabled (diagnosticsPort = 0).");

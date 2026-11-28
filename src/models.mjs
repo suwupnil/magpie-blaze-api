@@ -96,9 +96,6 @@ export function matchesModelPattern(id, pattern) {
   const pat = stripProviderQualifier(pattern).toLowerCase();
   if (!modelId || !pat) return false;
   const re = globToRegExp(pat);
-  if (pat.includes("/")) {
-    return re.test(modelId);
-  }
   const bare = modelId.replace(/^(free|tokv2|payg|pro|anti|rel|cred)\//, "");
   return re.test(modelId) || re.test(bare);
 }
@@ -186,6 +183,8 @@ export function supportsToolCall(id, raw = null, opts = {}) {
     raw?.toolcall,
     raw?.tool_call,
     raw?.supports_tools,
+    raw?.supports_tool_calling,
+    raw?.supports_function_calling,
     raw?.tools,
   ];
   for (const flag of explicitFlags) {
@@ -428,7 +427,11 @@ export function isEligibleModel(raw, opts = {}) {
     return false;
   }
 
-  if (opts.favoritesOnly === true && !isFavoriteModel(id, opts)) {
+  if (
+    opts.favoritesOnly === true &&
+    favoritePatterns(opts).length > 0 &&
+    !isFavoriteModel(id, opts)
+  ) {
     return false;
   }
 
@@ -455,11 +458,12 @@ function positiveInt(value, fallback) {
 
 export function buildConfigModels(baseURL = DEFAULT_BASE_URL, opts = {}) {
   const out = {};
+  const hasFavFilter = opts.favoritesOnly === true && favoritePatterns(opts).length > 0;
   for (const m of SEED_MODELS) {
     if (opts.includeFree === false && m.free) continue;
     if (opts.scope === "free" && !m.free) continue;
     if (!passesPrefixFilters(m.id, opts)) continue;
-    if (opts.favoritesOnly === true && !isFavoriteModel(m.id, opts)) continue;
+    if (hasFavFilter && !isFavoriteModel(m.id, opts)) continue;
 
     const protocol = opts.protocol === "chat" ? "chat" : m.protocol;
     const npm = SDK[protocol] ?? SDK.chat;

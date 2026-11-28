@@ -684,10 +684,13 @@ test("OpenCode 2.x adapter (opencode2.mjs) registers integration, provider, and 
 test("supportsToolCall disables non-tool models and applies configurable overrides", () => {
   assert.equal(supportsToolCall("free/allam-2-7b"), false);
   assert.equal(supportsToolCall("allam-2-7b"), false);
+  assert.equal(supportsToolCall("free/groq/compound-beta"), false);
+  assert.equal(supportsToolCall("free/llama-guard"), false);
   assert.equal(supportsToolCall("tavily-search", { type: "search" }), false);
   assert.equal(supportsToolCall("free/llama-guard-4-12b"), false);
   assert.equal(supportsToolCall("claude-opus-5-5"), true);
   assert.equal(supportsToolCall("custom-no-tools", { supports_tools: false }), false);
+  assert.equal(supportsToolCall("custom-no-tools-tc", { supports_tool_calling: false }), false);
   assert.equal(supportsToolCall("custom-no-tools-2", { capabilities: { toolcall: false } }), false);
 
   // Configurable overrides: exact > specific wildcard > broad wildcard > blocklist
@@ -776,6 +779,40 @@ test("defaultModel, favorites, and prefix filters configure ordering and eligibi
   });
   assert.deepEqual(Object.keys(favsOnly), ["claude-sonnet-5-5", "free/deepseek-v4.1-flash"]);
 
+  // favoritesOnly with no favorites/defaultModel configured does not wipe the catalog to 0
+  const favsUnconfigured = transformCatalogModels(raw, DEFAULT_BASE_URL, {
+    scope: "all",
+    favoritesOnly: true,
+  });
+  assert.equal(Object.keys(favsUnconfigured).length, 6);
+
+  // provider.models returns {} rather than unfiltered seed fallback when live models are filtered out
+  const hideFreeMock = await startMockServer(async (req, res) => {
+    res.setHeader("content-type", "application/json");
+    res.end(
+      JSON.stringify({
+        data: [
+          { id: "free/deepseek-v4.1-flash", type: "chat", status: "healthy", available_for_account: true, is_free: true },
+        ],
+      }),
+    );
+  });
+  try {
+    const filteredHooks = await BlazeApiPlugin(
+      { magpie: { option: (_p, k) => k === "hide_free" } },
+      { baseURL: hideFreeMock.baseURL, enableDiagnosticsServer: false },
+    );
+    const cfgFiltered = {};
+    await filteredHooks.config(cfgFiltered);
+    const liveFiltered = await filteredHooks.provider.models(
+      { id: PROVIDER_ID, models: cfgFiltered.provider[PROVIDER_ID].models },
+      { auth: { type: "api", key: "blaze-k" } },
+    );
+    assert.deepEqual(liveFiltered, {});
+  } finally {
+    await hideFreeMock.close();
+  }
+
   // config() sets cfg.model when defaultModel is provided, without overwriting user cfg.model
   const hooks = await BlazeApiPlugin({}, {
     defaultModel: "free/deepseek-v4.1-flash",
@@ -817,16 +854,24 @@ test("Anthropic thinking budget & prompt caching tuning on /paid/v1/messages", a
   assert.deepEqual(anthropicVariants.xhigh, { thinking: { type: "enabled", budgetTokens: 40000 } });
 
   // Direct unit tests of tuneAnthropicMessagesBody
-  const tunedEffort = tuneAnthropicMessagesBody(
+    const tunedEffort = tuneAnthropicMessagesBody(
     {
       model: "claude-sonnet-5-5",
       max_tokens: 8192,
       temperature: 0.7,
       top_k: 40,
+      top_p: 0.85,
       system: "You are helpful.",
       tools: [{ name: "read", input_schema: { type: "object" } }],
       messages: [
-        { role: "user", content: [{ type: "thinking", thinking: "old" }, { type: "text", text: "Hi" }] },
+        {
+          role: "user",
+          content: [
+            { type: "thinking", thinking: "old" },
+            { type: "text", text: "Hi" },
+            { type: "text", text: "   " },
+          ],
+        },
       ],
     },
     {
@@ -843,11 +888,13 @@ test("Anthropic thinking budget & prompt caching tuning on /paid/v1/messages", a
   // Incompatible sampling params removed when thinking enabled
   assert.equal(tunedEffort.body.temperature, undefined);
   assert.equal(tunedEffort.body.top_k, undefined);
-  // Prompt cache breakpoints added to tools, system, and non-thinking message block
+  assert.equal(tunedEffort.body.top_p, undefined);
+  // Prompt cache breakpoints added to tools, system, and non-thinking/non-empty message block
   assert.deepEqual(tunedEffort.body.tools[0].cache_control, { type: "ephemeral", ttl: "1h" });
   assert.deepEqual(tunedEffort.body.system[0].cache_control, { type: "ephemeral", ttl: "1h" });
   assert.equal(tunedEffort.body.messages[0].content[0].cache_control, undefined);
   assert.deepEqual(tunedEffort.body.messages[0].content[1].cache_control, { type: "ephemeral", ttl: "1h" });
+  assert.equal(tunedEffort.body.messages[0].content[2].cache_control, undefined);
 
   // Small max_tokens <= 1024 skips thinking injection safely
   const smallMax = tuneAnthropicMessagesBody(
@@ -939,6 +986,7 @@ test("Anthropic thinking budget & prompt caching tuning on /paid/v1/messages", a
 test("diagnostics server & /paid/v1/providers health, latency, and pricing integration", async () => {
   // parseProvidersPayload handles multiple BlazeAPI shapes
   const mapParsed = parseProvidersPayload({
+    status: "ok",
     data: {
       sirius: { status: "healthy", latency_ms: 84, uptime: 99.9, model_count: 42 },
       cosmos: { status: "degraded", latencyMs: 410, error: "elevated latency" },
@@ -948,6 +996,13 @@ test("diagnostics server & /paid/v1/providers health, latency, and pricing integ
   assert.equal(mapParsed.providers.length, 3);
   assert.deepEqual(mapParsed.summary, { total: 3, healthy: 1, degraded: 1, down: 1, unknown: 0 });
   assert.equal(mapParsed.providers[0].latencyMs, 84);
+
+  const flatWithMeta = parseProvidersPayload({
+    status: "ok",
+    sirius: { status: "healthy", latency_ms: 55 },
+  });
+  assert.equal(flatWithMeta.providers.length, 1);
+  assert.equal(flatWithMeta.providers[0].id, "sirius");
 
   const mock = await startMockServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
@@ -1014,6 +1069,11 @@ test("diagnostics server & /paid/v1/providers health, latency, and pricing integ
   writeFileSync(
     authFile,
     JSON.stringify({
+      "blazeapi#secondary": {
+        type: "api",
+        key: "blaze-secondary-key",
+        accountId: "secondary@blazeapi.org",
+      },
       blazeapi: {
         type: "api",
         key: "blaze-secret-diagnostic-key",
@@ -1073,13 +1133,38 @@ test("diagnostics server & /paid/v1/providers health, latency, and pricing integ
 
     const htmlRes = await fetch(`http://127.0.0.1:${bound.port}/`);
     assert.equal(htmlRes.status, 200);
-    assert.match(await htmlRes.text(), /BlazeAPI Diagnostics/);
+    const htmlText = await htmlRes.text();
+    assert.match(htmlText, /BlazeAPI Diagnostics/);
+    const tokenMatch = htmlText.match(/data-token="([a-f0-9]+)"/);
+    assert.ok(tokenMatch);
+    const pageToken = tokenMatch[1];
 
     const cssRes = await fetch(`http://127.0.0.1:${bound.port}/app.css`);
     assert.equal(cssRes.status, 200);
 
     const jsRes = await fetch(`http://127.0.0.1:${bound.port}/app.js`);
     assert.equal(jsRes.status, 200);
+
+    // Sandboxed iframe (Origin: null) succeeds with page token and returns ACAO: null
+    const sandboxDiagRes = await fetch(
+      `http://127.0.0.1:${bound.port}/api/diagnostics?t=${encodeURIComponent(pageToken)}`,
+      { headers: { Origin: "null" } },
+    );
+    assert.equal(sandboxDiagRes.status, 200);
+    assert.equal(sandboxDiagRes.headers.get("access-control-allow-origin"), "null");
+
+    // Sandboxed iframe without valid token or foreign Origin is rejected
+    const missingTokenRes = await fetch(`http://127.0.0.1:${bound.port}/api/diagnostics`, {
+      headers: { Origin: "null" },
+    });
+    assert.equal(missingTokenRes.status, 403);
+
+    const foreignOriginRes = await fetch(
+      `http://127.0.0.1:${bound.port}/api/diagnostics?t=${encodeURIComponent(pageToken)}`,
+      { headers: { Origin: "https://evil.example.com" } },
+    );
+    assert.equal(foreignOriginRes.status, 403);
+    assert.equal(foreignOriginRes.headers.get("access-control-allow-origin"), null);
 
     const apiRes = await fetch(`http://127.0.0.1:${bound.port}/api/diagnostics`);
     assert.equal(apiRes.status, 200);

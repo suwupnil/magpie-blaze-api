@@ -86,16 +86,24 @@ function normalizeProviderRow(raw, fallbackId = "") {
 
 export function parseProvidersPayload(raw) {
   let entries = [];
+  let fromMap = false;
   const root = raw && typeof raw === "object" ? raw : null;
 
   if (Array.isArray(raw)) {
     entries = raw.map((item) => [undefined, item]);
   } else if (root) {
     const container =
-      root.data !== undefined ? root.data : root.providers !== undefined ? root.providers : root;
+      root.data !== undefined
+        ? root.data
+        : root.providers !== undefined
+          ? root.providers
+          : root.items !== undefined
+            ? root.items
+            : root;
     if (Array.isArray(container)) {
       entries = container.map((item) => [undefined, item]);
     } else if (container && typeof container === "object") {
+      fromMap = true;
       entries = Object.entries(container);
     }
   }
@@ -103,6 +111,7 @@ export function parseProvidersPayload(raw) {
   const providers = [];
   const seen = new Set();
   for (const [key, item] of entries) {
+    if (fromMap && (!item || typeof item !== "object" || Array.isArray(item))) continue;
     const row = normalizeProviderRow(item, typeof key === "string" ? key : "");
     if (!row || seen.has(row.id)) continue;
     seen.add(row.id);

@@ -150,12 +150,10 @@ function stripCacheMarks(body) {
 }
 
 function isCacheableBlock(block) {
-  return (
-    block &&
-    typeof block === "object" &&
-    block.type !== "thinking" &&
-    block.type !== "redacted_thinking"
-  );
+  if (!block || typeof block !== "object") return false;
+  if (block.type === "thinking" || block.type === "redacted_thinking") return false;
+  if (block.type === "text" && (!block.text || !String(block.text).trim())) return false;
+  return true;
 }
 
 export function tuneAnthropicMessagesBody(rawBody, opts = {}) {
@@ -225,6 +223,9 @@ export function tuneAnthropicMessagesBody(rawBody, opts = {}) {
       }
       if (body.top_k !== undefined) {
         delete body.top_k;
+      }
+      if (body.top_p !== undefined && Number(body.top_p) < 0.95) {
+        delete body.top_p;
       }
     }
   }
