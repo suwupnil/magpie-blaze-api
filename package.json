@@ -1,5 +1,5 @@
 {
-  "name": "opencode-blazeapi-auth",
+  "name": "magpie-blazeapi-auth",
   "version": "0.1.0",
   "description": "OpenCode & Magpie provider plugin for BlazeAPI (Claude, GPT, Gemini, DeepSeek, Grok, Kimi, Qwen & 200+ models via OpenAI & Anthropic APIs)",
   "homepage": "https://blazeapi.org",
