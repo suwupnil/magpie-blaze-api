@@ -1,5 +1,7 @@
 import {
+  DEFAULT_ANTHROPIC_THINKING_BUDGETS,
   DEFAULT_BASE_URL,
+  DEFAULT_NON_TOOL_PATTERNS,
   PROVIDER_ID,
   SDK,
   SEED_MODELS,
@@ -25,6 +27,191 @@ export function normalizeBaseURL(raw) {
     throw new Error("Base URL must not include a query string or hash");
   }
   return url.href.replace(/\/+$/, "");
+}
+
+export function stripProviderQualifier(id) {
+  const s = String(id || "").trim();
+  const prefix = `${PROVIDER_ID}/`;
+  return s.toLowerCase().startsWith(prefix) ? s.slice(prefix.length) : s;
+}
+
+export function qualifyModelId(id) {
+  const s = String(id || "").trim();
+  if (!s) return "";
+  const prefix = `${PROVIDER_ID}/`;
+  return s.toLowerCase().startsWith(prefix) ? s : `${PROVIDER_ID}/${s}`;
+}
+
+export function modelPrefix(id) {
+  const s = stripProviderQualifier(id).toLowerCase();
+  const slash = s.indexOf("/");
+  return slash === -1 ? "" : s.slice(0, slash + 1);
+}
+
+export function normalizePatternList(value) {
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => stripProviderQualifier(item))
+      .filter(Boolean);
+  }
+  if (typeof value === "string") {
+    return value
+      .split(",")
+      .map((item) => stripProviderQualifier(item))
+      .filter(Boolean);
+  }
+  return [];
+}
+
+export function normalizePrefixList(value) {
+  const rawList = Array.isArray(value)
+    ? value
+    : typeof value === "string"
+      ? value.split(",")
+      : [];
+  const out = [];
+  for (const item of rawList) {
+    const trimmed = String(item ?? "").trim().toLowerCase();
+    if (!trimmed) continue;
+    if (trimmed === "unprefixed" || trimmed === "none" || trimmed === "(none)" || trimmed === "root") {
+      if (!out.includes("unprefixed")) out.push("unprefixed");
+      continue;
+    }
+    const normalized = trimmed.endsWith("/") ? trimmed : `${trimmed}/`;
+    if (!out.includes(normalized)) out.push(normalized);
+  }
+  return out;
+}
+
+function globToRegExp(pattern) {
+  const escaped = String(pattern)
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*/g, ".*")
+    .replace(/\?/g, ".");
+  return new RegExp(`^${escaped}$`, "i");
+}
+
+export function matchesModelPattern(id, pattern) {
+  const modelId = stripProviderQualifier(id).toLowerCase();
+  const pat = stripProviderQualifier(pattern).toLowerCase();
+  if (!modelId || !pat) return false;
+  const re = globToRegExp(pat);
+  if (pat.includes("/")) {
+    return re.test(modelId);
+  }
+  const bare = modelId.replace(/^(free|tokv2|payg|pro|anti|rel|cred)\//, "");
+  return re.test(modelId) || re.test(bare);
+}
+
+export function supportsToolCall(id, raw = null, opts = {}) {
+  const modelId = stripProviderQualifier(id);
+  const lowerId = modelId.toLowerCase();
+
+  // Gather user-configured rules and pick the most specific match:
+  // 1. Exact (non-wildcard) match beats wildcard match
+  // 2. Longer literal (non-wildcard) length beats shorter wildcard
+  // 3. Tie-break priority: toolcallOverrides (3) > enableToolcallModels (2) > disableToolcallModels (1)
+  const candidates = [];
+
+  const overrides =
+    opts?.toolcallOverrides && typeof opts.toolcallOverrides === "object" && !Array.isArray(opts.toolcallOverrides)
+      ? opts.toolcallOverrides
+      : null;
+
+  if (overrides) {
+    for (const [k, v] of Object.entries(overrides)) {
+      if (typeof v !== "boolean") continue;
+      const pat = stripProviderQualifier(k);
+      if (!pat) continue;
+      const isWildcard = pat.includes("*") || pat.includes("?");
+      if (matchesModelPattern(modelId, pat)) {
+        candidates.push({
+          value: v,
+          fullExact: !isWildcard && pat.toLowerCase() === lowerId,
+          exact: !isWildcard,
+          literalLen: pat.replace(/[*?]/g, "").length,
+          priority: 3,
+        });
+      }
+    }
+  }
+
+  for (const pat of normalizePatternList(opts?.enableToolcallModels)) {
+    if (matchesModelPattern(modelId, pat)) {
+      const isWildcard = pat.includes("*") || pat.includes("?");
+      candidates.push({
+        value: true,
+        fullExact: !isWildcard && pat.toLowerCase() === lowerId,
+        exact: !isWildcard,
+        literalLen: pat.replace(/[*?]/g, "").length,
+        priority: 2,
+      });
+    }
+  }
+
+  for (const pat of normalizePatternList(opts?.disableToolcallModels)) {
+    if (matchesModelPattern(modelId, pat)) {
+      const isWildcard = pat.includes("*") || pat.includes("?");
+      candidates.push({
+        value: false,
+        fullExact: !isWildcard && pat.toLowerCase() === lowerId,
+        exact: !isWildcard,
+        literalLen: pat.replace(/[*?]/g, "").length,
+        priority: 1,
+      });
+    }
+  }
+
+  if (candidates.length > 0) {
+    candidates.sort((a, b) => {
+      if (a.fullExact !== b.fullExact) return a.fullExact ? -1 : 1;
+      if (a.exact !== b.exact) return a.exact ? -1 : 1;
+      if (a.literalLen !== b.literalLen) return b.literalLen - a.literalLen;
+      return b.priority - a.priority;
+    });
+    return candidates[0].value;
+  }
+
+  if (raw?.type && String(raw.type).toLowerCase() === "search") {
+    return false;
+  }
+  const bareLower = lowerId.replace(/^(free|tokv2|payg|pro|anti|rel|cred)\//, "");
+  if (bareLower.startsWith("tavily-")) {
+    return false;
+  }
+
+  const explicitFlags = [
+    raw?.capabilities?.toolcall,
+    raw?.capabilities?.tool_call,
+    raw?.toolcall,
+    raw?.tool_call,
+    raw?.supports_tools,
+    raw?.tools,
+  ];
+  for (const flag of explicitFlags) {
+    if (typeof flag === "boolean") return flag;
+  }
+
+  if (DEFAULT_NON_TOOL_PATTERNS.some((pat) => matchesModelPattern(modelId, pat))) {
+    return false;
+  }
+
+  return true;
+}
+
+export function parseThinkingBudgets(opts = {}) {
+  const out = { ...DEFAULT_ANTHROPIC_THINKING_BUDGETS };
+  const custom = opts?.anthropicThinkingBudgets;
+  if (custom && typeof custom === "object" && !Array.isArray(custom)) {
+    for (const [k, v] of Object.entries(custom)) {
+      const level = String(k || "").trim().toLowerCase();
+      const n = Math.trunc(Number(v));
+      if (level && Number.isFinite(n) && n >= 1024) {
+        out[level] = n;
+      }
+    }
+  }
+  return out;
 }
 
 export function protocolForModel(id, opts = {}) {
@@ -64,10 +251,16 @@ export function isReasoningModel(id) {
   return false;
 }
 
-export function variantsFor(protocol, reasoning) {
+export function variantsFor(protocol, reasoning, opts = {}) {
   if (!reasoning) return {};
   if (protocol === "anthropic") {
-    return { low: {}, medium: {}, high: {} };
+    const budgets = parseThinkingBudgets(opts);
+    return Object.fromEntries(
+      Object.entries(budgets).map(([level, budgetTokens]) => [
+        level,
+        { thinking: { type: "enabled", budgetTokens } },
+      ]),
+    );
   }
   return {
     low: { reasoningEffort: "low" },
@@ -141,6 +334,67 @@ const KEY_RESTRICTED_REASONS = new Set([
   "blocked_by_key",
 ]);
 
+function favoritePatterns(opts = {}) {
+  const favs = normalizePatternList(opts?.favorites ?? opts?.pinnedModels);
+  const def = stripProviderQualifier(opts?.defaultModel);
+  if (def) {
+    return [def, ...favs.filter((p) => p.toLowerCase() !== def.toLowerCase())];
+  }
+  return favs;
+}
+
+export function isFavoriteModel(id, opts = {}) {
+  return favoritePatterns(opts).some((pat) => matchesModelPattern(id, pat));
+}
+
+export function orderModels(modelsMap, opts = {}) {
+  const patterns = favoritePatterns(opts);
+  if (patterns.length === 0) return modelsMap;
+  const entries = Object.entries(modelsMap);
+  if (entries.length <= 1) return modelsMap;
+
+  const prioritized = [];
+  const used = new Set();
+
+  for (const pat of patterns) {
+    for (const [id, entry] of entries) {
+      if (used.has(id)) continue;
+      if (matchesModelPattern(id, pat)) {
+        used.add(id);
+        prioritized.push([id, entry]);
+      }
+    }
+  }
+
+  for (const [id, entry] of entries) {
+    if (!used.has(id)) {
+      prioritized.push([id, entry]);
+    }
+  }
+
+  return Object.fromEntries(prioritized);
+}
+
+function passesPrefixFilters(id, opts = {}) {
+  const lowerId = String(id || "").toLowerCase();
+  if (opts.includeTokV2 === false && lowerId.startsWith("tokv2/")) {
+    return false;
+  }
+  if (opts.includePayg === false && lowerId.startsWith("payg/")) {
+    return false;
+  }
+  const prefix = modelPrefix(id) || "unprefixed";
+  const excludePrefixes = normalizePrefixList(opts.excludePrefixes);
+  if (excludePrefixes.length > 0 && excludePrefixes.includes(prefix)) {
+    return false;
+  }
+  const includePrefixes = normalizePrefixList(opts.includePrefixes);
+  if (includePrefixes.length > 0 && !includePrefixes.includes(prefix)) {
+    return false;
+  }
+  return true;
+}
+
 export function isEligibleModel(raw, opts = {}) {
   if (!raw || typeof raw !== "object") return false;
   const id = String(raw.id || "").trim();
@@ -161,16 +415,20 @@ export function isEligibleModel(raw, opts = {}) {
     }
   }
 
-  if (opts.includeTokV2 === false && id.startsWith("tokv2/")) {
-    return false;
-  }
-
   const isFree = raw.is_free === true || id.startsWith("free/");
   if (opts.includeFree === false && isFree) {
     return false;
   }
 
+  if (!passesPrefixFilters(id, opts)) {
+    return false;
+  }
+
   if (KEY_RESTRICTED_REASONS.has(String(raw.unavailable_reason || "").toLowerCase())) {
+    return false;
+  }
+
+  if (opts.favoritesOnly === true && !isFavoriteModel(id, opts)) {
     return false;
   }
 
@@ -200,6 +458,9 @@ export function buildConfigModels(baseURL = DEFAULT_BASE_URL, opts = {}) {
   for (const m of SEED_MODELS) {
     if (opts.includeFree === false && m.free) continue;
     if (opts.scope === "free" && !m.free) continue;
+    if (!passesPrefixFilters(m.id, opts)) continue;
+    if (opts.favoritesOnly === true && !isFavoriteModel(m.id, opts)) continue;
+
     const protocol = opts.protocol === "chat" ? "chat" : m.protocol;
     const npm = SDK[protocol] ?? SDK.chat;
     const input = m.vision ? ["text", "image"] : ["text"];
@@ -207,10 +468,10 @@ export function buildConfigModels(baseURL = DEFAULT_BASE_URL, opts = {}) {
       name: m.name,
       limit: { context: m.context, output: m.output },
       reasoning: Boolean(m.reasoning),
-      tool_call: true,
+      tool_call: supportsToolCall(m.id, null, opts),
       attachment: Boolean(m.vision),
       modalities: { input, output: ["text"] },
-      variants: variantsFor(protocol, Boolean(m.reasoning)),
+      variants: variantsFor(protocol, Boolean(m.reasoning), opts),
     };
     if (m.cost) {
       entry.cost = {
@@ -225,7 +486,7 @@ export function buildConfigModels(baseURL = DEFAULT_BASE_URL, opts = {}) {
     }
     out[m.id] = entry;
   }
-  return out;
+  return orderModels(out, opts);
 }
 
 function extractRate(raw) {
@@ -250,7 +511,7 @@ export function transformCatalogModels(rawList, baseURL = DEFAULT_BASE_URL, opts
   for (const raw of rawList) {
     if (!isEligibleModel(raw, opts)) continue;
     const id = String(raw.id).trim();
-    const isSearch = raw.type === "search";
+    const isSearch = String(raw.type || "").toLowerCase() === "search";
     const protocol = isSearch ? "chat" : protocolForModel(id, opts);
     const npm = SDK[protocol] ?? SDK.chat;
     const reasoning = isSearch ? false : isReasoningModel(id);
@@ -277,7 +538,7 @@ export function transformCatalogModels(rawList, baseURL = DEFAULT_BASE_URL, opts
         temperature: !isSearch,
         reasoning,
         attachment: vision,
-        toolcall: !isSearch,
+        toolcall: supportsToolCall(id, raw, opts),
         input: { text: true, image: vision },
         output: { text: true },
         interleaved: false,
@@ -287,7 +548,7 @@ export function transformCatalogModels(rawList, baseURL = DEFAULT_BASE_URL, opts
         output: priceOut,
         cache: { read: priceCache, write: 0 },
       },
-      variants: variantsFor(protocol, reasoning),
+      variants: variantsFor(protocol, reasoning, opts),
       status: raw.status === "down" ? "deprecated" : "active",
       release_date: "",
     };
@@ -302,7 +563,7 @@ export function transformCatalogModels(rawList, baseURL = DEFAULT_BASE_URL, opts
     models[id] = model;
   }
 
-  return models;
+  return orderModels(models, opts);
 }
 
 export async function fetchBlazeModels({
@@ -350,5 +611,6 @@ export async function fetchBlazeModels({
   return {
     models: transformCatalogModels(list, baseURL, opts),
     rawCount: list.length,
+    rawList: list,
   };
 }

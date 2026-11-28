@@ -13,6 +13,7 @@
     "opencode.mjs",
     "opencode2.mjs",
     "src/",
+    "page/",
     "README.md",
     "LICENSE"
   ],
@@ -37,7 +38,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "lint": "node --check index.mjs opencode.mjs opencode2.mjs src/*.mjs test/*.test.mjs"
+    "lint": "node --check index.mjs opencode.mjs opencode2.mjs src/*.mjs page/*.js test/*.test.mjs"
   },
   "engines": {
     "node": ">=20"
@@ -50,13 +51,44 @@
       "en": "BlazeAPI provider for Claude, GPT, Gemini, DeepSeek and 200+ models via OpenAI & Anthropic APIs.",
       "zh": "BlazeAPI 统一网关：支持 Claude、GPT、Gemini、DeepSeek 等 200+ 模型及免费额度。"
     },
+    "page": {
+      "title": "BlazeAPI",
+      "titles": {
+        "en": "BlazeAPI",
+        "zh": "BlazeAPI 诊断"
+      },
+      "file": "page/index.html",
+      "service": {
+        "port": 3489,
+        "option": "diagnosticsPort"
+      }
+    },
     "options": {
       "scope": "available",
       "protocol": "auto",
       "providerRouting": "",
+      "defaultModel": "",
+      "favorites": [],
+      "favoritesOnly": false,
+      "includePrefixes": [],
+      "excludePrefixes": [],
       "includeSearchModels": true,
       "includeTokV2": true,
-      "includeFree": true
+      "includePayg": true,
+      "includeFree": true,
+      "includeUnavailable": false,
+      "toolcallOverrides": {},
+      "disableToolcallModels": [],
+      "enableToolcallModels": [],
+      "anthropicThinkingBudget": 0,
+      "anthropicThinkingBudgets": {
+        "low": 4096,
+        "medium": 16384,
+        "high": 32768
+      },
+      "anthropicCacheControl": "auto",
+      "anthropicCacheTTL": "",
+      "diagnosticsPort": 3489
     }
   }
 }

@@ -3,6 +3,23 @@ export const PROVIDER_NAME = "BlazeAPI";
 export const DEFAULT_BASE_URL = "https://api.blazeapi.org/paid/v1";
 export const DEFAULT_DISCOVERY_TTL_MS = 15 * 60 * 1000;
 export const DEFAULT_ANTHROPIC_VERSION = "2023-06-01";
+export const DEFAULT_DIAGNOSTICS_PORT = 3489;
+
+export const DEFAULT_ANTHROPIC_THINKING_BUDGETS = {
+  low: 4096,
+  medium: 16384,
+  high: 32768,
+};
+
+// Models known to reject external `tools` definitions (e.g. HTTP 400 upstream_error).
+export const DEFAULT_NON_TOOL_PATTERNS = [
+  "allam-*",
+  "tavily-*",
+  "llama-guard-*",
+  "*-guard-*",
+  "compound-beta*",
+  "groq/compound*",
+];
 
 export const SDK = {
   chat: "@ai-sdk/openai-compatible",

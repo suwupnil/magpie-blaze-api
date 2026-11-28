@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import BlazeDefault, { BlazeApiPlugin, _internal } from "../index.mjs";
@@ -14,9 +16,18 @@ const {
   normalizeBaseURL,
   protocolForModel,
   isReasoningModel,
+  variantsFor,
   formatModelName,
+  supportsToolCall,
+  buildConfigModels,
   transformCatalogModels,
   parseUsagePayload,
+  tuneAnthropicMessagesBody,
+  parseProvidersPayload,
+  fetchBlazeProviders,
+  collectDiagnostics,
+  readMagpieStoredAccount,
+  startDiagnosticsServer,
 } = _internal;
 
 function startMockServer(handler) {
@@ -60,9 +71,20 @@ test("entry exports conform to Magpie, OpenCode 1.x, and OpenCode 2.x", () => {
   assert.equal(pkg.main, "./opencode.mjs");
   assert.equal(pkg.exports["."], "./opencode2.mjs");
   assert.equal(pkg.exports["./server"], undefined);
+  assert.ok(pkg.files.includes("page/"));
   assert.ok(pkg.magpie.icon.startsWith("data:image/svg+xml"));
   assert.ok(Buffer.byteLength(pkg.magpie.icon, "utf8") < 1024 * 1024);
   assert.equal(pkg.magpie.options.scope, "available");
+  assert.equal(pkg.magpie.page.file, "page/index.html");
+  assert.equal(pkg.magpie.page.service.option, "diagnosticsPort");
+  assert.equal(pkg.magpie.page.service.port, 3489);
+
+  // Page must follow Magpie's CSP rules (no inline script/style, uses _magpie/bridge.js).
+  const pageHtml = readFileSync(new URL("../page/index.html", import.meta.url), "utf8");
+  assert.match(pageHtml, /_magpie\/bridge\.js/);
+  assert.match(pageHtml, /boot\.js/);
+  assert.doesNotMatch(pageHtml, /<script(?![^>]*\bsrc=)[^>]*>/i);
+  assert.doesNotMatch(pageHtml, /<style[^>]*>/i);
 });
 
 test("normalizeBaseURL validates and normalizes URLs", () => {
@@ -646,12 +668,453 @@ test("OpenCode 2.x adapter (opencode2.mjs) registers integration, provider, and 
     assert.equal(addedProviders.length, 1);
     assert.equal(addedProviders[0].info.id, PROVIDER_ID);
     assert.equal(addedProviders[0].info.name, "BlazeAPI");
-    assert.ok(addedProviders[0].models.some((m) => m.id === "claude-opus-5-5"));
+    const opus = addedProviders[0].models.find((m) => m.id === "claude-opus-5-5");
+    assert.ok(opus);
+    assert.equal(opus.capabilities.tools, true);
+    assert.ok(opus.variants.some((v) => v.id === "medium" && v.settings?.thinking?.budgetTokens > 0));
     assert.ok(registeredMethods.some((m) => m.method?.type === "key"));
     assert.ok(registeredMethods.some((m) => m.method?.type === "oauth"));
     assert.equal(sdkHooks.length, 1);
     assert.equal(sdkHooks[0].filter.providerID, PROVIDER_ID);
   } finally {
     stop?.();
+  }
+});
+
+test("supportsToolCall disables non-tool models and applies configurable overrides", () => {
+  assert.equal(supportsToolCall("free/allam-2-7b"), false);
+  assert.equal(supportsToolCall("allam-2-7b"), false);
+  assert.equal(supportsToolCall("tavily-search", { type: "search" }), false);
+  assert.equal(supportsToolCall("free/llama-guard-4-12b"), false);
+  assert.equal(supportsToolCall("claude-opus-5-5"), true);
+  assert.equal(supportsToolCall("custom-no-tools", { supports_tools: false }), false);
+  assert.equal(supportsToolCall("custom-no-tools-2", { capabilities: { toolcall: false } }), false);
+
+  // Configurable overrides: exact > specific wildcard > broad wildcard > blocklist
+  const opts = {
+    toolcallOverrides: {
+      "free/*": false,
+      "free/deepseek-*": true,
+      "gpt-4o": false,
+    },
+    disableToolcallModels: ["legacy-*"],
+    enableToolcallModels: ["free/allam-2-7b"],
+  };
+  assert.equal(supportsToolCall("free/gemini-2.5-flash", null, opts), false);
+  assert.equal(supportsToolCall("free/deepseek-v4.1-flash", null, opts), true);
+  assert.equal(supportsToolCall("gpt-4o", null, opts), false);
+  assert.equal(supportsToolCall("legacy-v1", null, opts), false);
+  assert.equal(supportsToolCall("free/allam-2-7b", null, opts), true);
+
+  const catalog = transformCatalogModels(
+    [
+      { id: "free/allam-2-7b", type: "chat", status: "healthy", available_for_account: true, is_free: true },
+      { id: "free/deepseek-v4.1-flash", type: "chat", status: "healthy", available_for_account: true, is_free: true },
+    ],
+    DEFAULT_BASE_URL,
+    { scope: "all" },
+  );
+  assert.equal(catalog["free/allam-2-7b"].capabilities.toolcall, false);
+  assert.equal(catalog["free/deepseek-v4.1-flash"].capabilities.toolcall, true);
+});
+
+test("defaultModel, favorites, and prefix filters configure ordering and eligibility", async () => {
+  const raw = [
+    { id: "gpt-5.4", type: "chat", status: "healthy", available_for_account: true },
+    { id: "claude-sonnet-5-5", type: "chat", status: "healthy", available_for_account: true },
+    { id: "tokv2/claude-opus-5-5", type: "chat", status: "healthy", available_for_account: true },
+    { id: "payg/grok-4", type: "chat", status: "healthy", available_for_account: true },
+    { id: "free/deepseek-v4.1-flash", type: "chat", status: "healthy", available_for_account: true, is_free: true },
+    { id: "free/allam-2-7b", type: "chat", status: "healthy", available_for_account: true, is_free: true },
+  ];
+
+  // Ordering places defaultModel first, then favorites in order, then rest
+  const ordered = transformCatalogModels(raw, DEFAULT_BASE_URL, {
+    scope: "all",
+    defaultModel: "blazeapi/claude-sonnet-5-5",
+    favorites: ["free/deepseek-v4.1-flash", "tokv2/*"],
+  });
+  assert.deepEqual(Object.keys(ordered), [
+    "claude-sonnet-5-5",
+    "free/deepseek-v4.1-flash",
+    "tokv2/claude-opus-5-5",
+    "gpt-5.4",
+    "payg/grok-4",
+    "free/allam-2-7b",
+  ]);
+
+  // includePrefixes & excludePrefixes
+  const onlyFreeAndTokv2 = transformCatalogModels(raw, DEFAULT_BASE_URL, {
+    scope: "all",
+    includePrefixes: ["free", "tokv2/"],
+    excludePrefixes: [],
+  });
+  assert.deepEqual(Object.keys(onlyFreeAndTokv2), [
+    "tokv2/claude-opus-5-5",
+    "free/deepseek-v4.1-flash",
+    "free/allam-2-7b",
+  ]);
+
+  const unprefixedOnly = transformCatalogModels(raw, DEFAULT_BASE_URL, {
+    scope: "all",
+    includePrefixes: ["unprefixed"],
+  });
+  assert.deepEqual(Object.keys(unprefixedOnly), ["gpt-5.4", "claude-sonnet-5-5"]);
+
+  const noPayg = transformCatalogModels(raw, DEFAULT_BASE_URL, {
+    scope: "all",
+    includePayg: false,
+    excludePrefixes: ["free/"],
+  });
+  assert.deepEqual(Object.keys(noPayg), ["gpt-5.4", "claude-sonnet-5-5", "tokv2/claude-opus-5-5"]);
+
+  const favsOnly = transformCatalogModels(raw, DEFAULT_BASE_URL, {
+    scope: "all",
+    defaultModel: "claude-sonnet-5-5",
+    favorites: ["free/deepseek-v4.1-flash"],
+    favoritesOnly: true,
+  });
+  assert.deepEqual(Object.keys(favsOnly), ["claude-sonnet-5-5", "free/deepseek-v4.1-flash"]);
+
+  // config() sets cfg.model when defaultModel is provided, without overwriting user cfg.model
+  const hooks = await BlazeApiPlugin({}, {
+    defaultModel: "free/deepseek-v4.1-flash",
+    favorites: ["claude-sonnet-5-5"],
+  });
+  const cfg1 = {};
+  await hooks.config(cfg1);
+  assert.equal(cfg1.model, "blazeapi/free/deepseek-v4.1-flash");
+  assert.equal(Object.keys(cfg1.provider[PROVIDER_ID].models)[0], "free/deepseek-v4.1-flash");
+
+  const cfg2 = { model: "anthropic/claude-opus-4-6" };
+  await hooks.config(cfg2);
+  assert.equal(cfg2.model, "anthropic/claude-opus-4-6");
+
+  // buildConfigModels respects prefix filters too
+  const seedFreeOnly = buildConfigModels(DEFAULT_BASE_URL, { includePrefixes: ["free/"] });
+  assert.ok(Object.keys(seedFreeOnly).every((id) => id.startsWith("free/")));
+
+  // BlazeApiPlugin effectiveOptions preserves "unprefixed" + "free/" through double normalization
+  const prefixHooks = await BlazeApiPlugin({}, { includePrefixes: ["free/", "unprefixed"] });
+  const cfgPrefix = {};
+  await prefixHooks.config(cfgPrefix);
+  assert.equal(Object.keys(cfgPrefix.provider[PROVIDER_ID].models).length, 14);
+
+  const unprefixedHooks = await BlazeApiPlugin({}, { includePrefixes: ["unprefixed"] });
+  const cfgUnprefixed = {};
+  await unprefixedHooks.config(cfgUnprefixed);
+  assert.equal(Object.keys(cfgUnprefixed.provider[PROVIDER_ID].models).length, 12);
+  assert.ok(Object.keys(cfgUnprefixed.provider[PROVIDER_ID].models).every((id) => !id.includes("/")));
+});
+
+test("Anthropic thinking budget & prompt caching tuning on /paid/v1/messages", async () => {
+  // variantsFor exposes thinking budgets for Claude models
+  const anthropicVariants = variantsFor("anthropic", true, {
+    anthropicThinkingBudgets: { low: 2048, medium: 12000, high: 28000, xhigh: 40000 },
+  });
+  assert.deepEqual(anthropicVariants.low, { thinking: { type: "enabled", budgetTokens: 2048 } });
+  assert.deepEqual(anthropicVariants.high, { thinking: { type: "enabled", budgetTokens: 28000 } });
+  assert.deepEqual(anthropicVariants.xhigh, { thinking: { type: "enabled", budgetTokens: 40000 } });
+
+  // Direct unit tests of tuneAnthropicMessagesBody
+  const tunedEffort = tuneAnthropicMessagesBody(
+    {
+      model: "claude-sonnet-5-5",
+      max_tokens: 8192,
+      temperature: 0.7,
+      top_k: 40,
+      system: "You are helpful.",
+      tools: [{ name: "read", input_schema: { type: "object" } }],
+      messages: [
+        { role: "user", content: [{ type: "thinking", thinking: "old" }, { type: "text", text: "Hi" }] },
+      ],
+    },
+    {
+      effort: "high",
+      thinkingBudgets: { high: 32768 },
+      cacheControl: "ephemeral",
+      cacheTTL: "1h",
+    },
+  );
+  assert.equal(tunedEffort.changed, true);
+  assert.equal(tunedEffort.added1hCache, true);
+  // Clamped to max_tokens - 1
+  assert.deepEqual(tunedEffort.body.thinking, { type: "enabled", budget_tokens: 8191 });
+  // Incompatible sampling params removed when thinking enabled
+  assert.equal(tunedEffort.body.temperature, undefined);
+  assert.equal(tunedEffort.body.top_k, undefined);
+  // Prompt cache breakpoints added to tools, system, and non-thinking message block
+  assert.deepEqual(tunedEffort.body.tools[0].cache_control, { type: "ephemeral", ttl: "1h" });
+  assert.deepEqual(tunedEffort.body.system[0].cache_control, { type: "ephemeral", ttl: "1h" });
+  assert.equal(tunedEffort.body.messages[0].content[0].cache_control, undefined);
+  assert.deepEqual(tunedEffort.body.messages[0].content[1].cache_control, { type: "ephemeral", ttl: "1h" });
+
+  // Small max_tokens <= 1024 skips thinking injection safely
+  const smallMax = tuneAnthropicMessagesBody(
+    { model: "claude-haiku-4.5", max_tokens: 512, messages: [{ role: "user", content: "hi" }] },
+    { thinkingBudget: 8192 },
+  );
+  assert.equal(smallMax.body.thinking, undefined);
+
+  // Off mode strips cache_control; effort=none disables thinking
+  const stripped = tuneAnthropicMessagesBody(
+    {
+      model: "claude-opus-5-5",
+      max_tokens: 4096,
+      system: [{ type: "text", text: "sys", cache_control: { type: "ephemeral" } }],
+      tools: [{ name: "t", cache_control: { type: "ephemeral" } }],
+      messages: [{ role: "user", content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral" } }] }],
+    },
+    { effort: "none", cacheControl: "off" },
+  );
+  assert.deepEqual(stripped.body.thinking, { type: "disabled" });
+  assert.equal(stripped.body.system[0].cache_control, undefined);
+  assert.equal(stripped.body.tools[0].cache_control, undefined);
+  assert.equal(stripped.body.messages[0].content[0].cache_control, undefined);
+
+  // End-to-end via BlazeApiPlugin + Magpie UI switch + x-magpie-effort header
+  const seen = [];
+  const mock = await startMockServer(async (req, res, body) => {
+    seen.push({ url: req.url, headers: req.headers, body: body ? JSON.parse(body) : null });
+    res.statusCode = 200;
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ id: "msg_1", type: "message", content: [{ type: "text", text: "ok" }] }));
+  });
+
+  try {
+    let uiPromptCache = true;
+    const hooks = await BlazeApiPlugin(
+      {
+        magpie: {
+          option: (_prov, key) => (key === "anthropic_prompt_cache" ? uiPromptCache : false),
+        },
+      },
+      {
+        baseURL: mock.baseURL,
+        enableDiagnosticsServer: false,
+        anthropicThinkingBudgets: { medium: 12000 },
+        anthropicCacheTTL: "1h",
+      },
+    );
+    const loaded = await hooks.auth.loader(async () => ({ type: "api", key: "blaze-claude-test" }));
+
+    await loaded.fetch(`${mock.baseURL}/messages`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-magpie-effort": "medium",
+      },
+      body: JSON.stringify({
+        model: "claude-opus-5-5",
+        max_tokens: 32000,
+        system: "Be concise.",
+        messages: [{ role: "user", content: "Hello" }],
+      }),
+    });
+
+    const sent = seen.at(-1);
+    assert.equal(sent.headers["x-magpie-effort"], undefined);
+    assert.equal(sent.headers["x-api-key"], "blaze-claude-test");
+    assert.match(sent.headers["anthropic-beta"] || "", /extended-cache-ttl-2025-04-11/);
+    assert.deepEqual(sent.body.thinking, { type: "enabled", budget_tokens: 12000 });
+    assert.deepEqual(sent.body.system[0].cache_control, { type: "ephemeral", ttl: "1h" });
+
+    // Non-/messages endpoints are untouched
+    await loaded.fetch(`${mock.baseURL}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-magpie-effort": "medium" },
+      body: JSON.stringify({
+        model: "gpt-4o",
+        messages: [{ role: "user", content: "Hello" }],
+      }),
+    });
+    const chatSent = seen.at(-1);
+    assert.equal(chatSent.headers["x-magpie-effort"], undefined);
+    assert.equal(chatSent.body.thinking, undefined);
+  } finally {
+    await mock.close();
+  }
+});
+
+test("diagnostics server & /paid/v1/providers health, latency, and pricing integration", async () => {
+  // parseProvidersPayload handles multiple BlazeAPI shapes
+  const mapParsed = parseProvidersPayload({
+    data: {
+      sirius: { status: "healthy", latency_ms: 84, uptime: 99.9, model_count: 42 },
+      cosmos: { status: "degraded", latencyMs: 410, error: "elevated latency" },
+      draco: { healthy: false, message: "maintenance" },
+    },
+  });
+  assert.equal(mapParsed.providers.length, 3);
+  assert.deepEqual(mapParsed.summary, { total: 3, healthy: 1, degraded: 1, down: 1, unknown: 0 });
+  assert.equal(mapParsed.providers[0].latencyMs, 84);
+
+  const mock = await startMockServer(async (req, res) => {
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/paid/v1/providers") {
+      res.end(
+        JSON.stringify({
+          data: [
+            { id: "sirius", name: "Sirius", status: "healthy", latency_ms: 65, uptime: 99.95, model_count: 18 },
+            { id: "orion", name: "Orion", status: "down", latency_ms: 0, error: "upstream timeout" },
+          ],
+        }),
+      );
+      return;
+    }
+    if (req.url === "/paid/v1/models") {
+      res.end(
+        JSON.stringify({
+          data: [
+            {
+              id: "claude-sonnet-5-5",
+              type: "chat",
+              status: "healthy",
+              available_for_account: true,
+              context_window: 1000000,
+              max_output: 128000,
+              vision: true,
+              price_in_per_m: 0.4056,
+              price_out_per_m: 2.03,
+              price_cache_per_m: 0.34476,
+            },
+            {
+              id: "free/allam-2-7b",
+              type: "chat",
+              status: "healthy",
+              available_for_account: true,
+              is_free: true,
+              price_in_per_m: 0,
+              price_out_per_m: 0,
+            },
+          ],
+        }),
+      );
+      return;
+    }
+    if (req.url === "/paid/v1/usage") {
+      res.end(
+        JSON.stringify({
+          plan: "pro",
+          email: "diag@blazeapi.org",
+          balance_usd: 9.5,
+          tokens_used_today: 12000,
+          token_limit: 500000,
+        }),
+      );
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+
+  // Temp Magpie plugin-auth.json for stored account fallback
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "blaze-diag-test-"));
+  const authFile = path.join(tmpDir, "plugin-auth.json");
+  writeFileSync(
+    authFile,
+    JSON.stringify({
+      blazeapi: {
+        type: "api",
+        key: "blaze-secret-diagnostic-key",
+        accountId: "diag@blazeapi.org",
+        metadata: { scope: "all" },
+      },
+    }),
+  );
+
+  let diagHandle = null;
+  try {
+    const stored = readMagpieStoredAccount(authFile);
+    assert.equal(stored.apiKey, "blaze-secret-diagnostic-key");
+    assert.equal(stored.accountLabel, "diag@blazeapi.org");
+
+    const directProviders = await fetchBlazeProviders({
+      baseURL: mock.baseURL,
+      apiKey: "blaze-secret-diagnostic-key",
+    });
+    assert.equal(directProviders.ok, true);
+    assert.equal(directProviders.summary.healthy, 1);
+    assert.equal(directProviders.summary.down, 1);
+
+    const directDiag = await collectDiagnostics({
+      baseURL: mock.baseURL,
+      apiKey: "blaze-secret-diagnostic-key",
+      accountLabel: "diag@blazeapi.org",
+      opts: { defaultModel: "claude-sonnet-5-5", scope: "all" },
+    });
+    assert.equal(directDiag.ok, true);
+    assert.equal(directDiag.catalogSource, "live");
+    assert.equal(directDiag.models.length, 2);
+    assert.equal(directDiag.models[0].isDefault, true);
+    assert.equal(directDiag.models[0].cost.input, 0.4056);
+    assert.equal(directDiag.models[1].toolcall, false);
+    // Secret key must never leak
+    assert.equal(JSON.stringify(directDiag).includes("blaze-secret-diagnostic-key"), false);
+
+    // Full plugin-hosted diagnostics server on ephemeral port 0
+    await BlazeApiPlugin(
+      { magpie: { option: () => false } },
+      {
+        baseURL: mock.baseURL,
+        authFilePath: authFile,
+        diagnosticsPort: 0,
+        enableDiagnosticsServer: true,
+        defaultModel: "claude-sonnet-5-5",
+        onDiagnosticsServer: (h) => {
+          diagHandle = h;
+        },
+      },
+    );
+    assert.ok(diagHandle);
+    const bound = await diagHandle.ready;
+    assert.equal(bound.ok, true);
+    assert.ok(bound.port > 0);
+
+    const htmlRes = await fetch(`http://127.0.0.1:${bound.port}/`);
+    assert.equal(htmlRes.status, 200);
+    assert.match(await htmlRes.text(), /BlazeAPI Diagnostics/);
+
+    const cssRes = await fetch(`http://127.0.0.1:${bound.port}/app.css`);
+    assert.equal(cssRes.status, 200);
+
+    const jsRes = await fetch(`http://127.0.0.1:${bound.port}/app.js`);
+    assert.equal(jsRes.status, 200);
+
+    const apiRes = await fetch(`http://127.0.0.1:${bound.port}/api/diagnostics`);
+    assert.equal(apiRes.status, 200);
+    const apiJson = await apiRes.json();
+    assert.equal(apiJson.account.signedIn, true);
+    assert.equal(apiJson.account.balance, "$9.50");
+    assert.equal(apiJson.providers.length, 2);
+    assert.equal(apiJson.models[0].cost.output, 2.03);
+    assert.equal(JSON.stringify(apiJson).includes("blaze-secret-diagnostic-key"), false);
+
+    // DNS-rebinding guard rejects foreign Host header
+    const rebindRes = await new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          host: "127.0.0.1",
+          port: bound.port,
+          path: "/api/health",
+          headers: { Host: "evil.example.com" },
+        },
+        resolve,
+      );
+      req.on("error", reject);
+      req.end();
+    });
+    assert.equal(rebindRes.statusCode, 403);
+    rebindRes.resume();
+
+    // EADDRINUSE on secondary server does not throw
+    const dupServer = startDiagnosticsServer({ port: bound.port });
+    const dupBound = await dupServer.ready;
+    assert.equal(dupBound.ok, false);
+    await dupServer.close();
+  } finally {
+    await diagHandle?.close();
+    await mock.close();
+    rmSync(tmpDir, { recursive: true, force: true });
   }
 });

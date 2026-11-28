@@ -1,0 +1,12 @@
+.boot-shell {
+  max-width: 640px;
+  margin: 40px auto;
+  padding: 20px;
+  border: 1px solid var(--magpie-line, #2a2f3a);
+  border-radius: 10px;
+  background: var(--magpie-card, Canvas);
+}
+
+.boot-shell h1 {
+  margin-bottom: 6px;
+}
