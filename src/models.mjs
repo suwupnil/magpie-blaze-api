@@ -50,13 +50,13 @@ export function isReasoningModel(id) {
   const bare = s.replace(/^(free|tokv2|payg|pro|anti|rel|cred)\//, "");
   if (
     /^(claude-(3\.7|4|5|opus|sonnet|haiku|fable))/.test(bare) ||
-    /^(gpt-[56]|gpt-oss|o[134]($|[-.])|codex)/.test(bare) ||
-    /^gemini-(2\.5|3|4)/.test(bare) ||
+    /^(gpt-[56]|(openai-)?gpt-oss|o[134]($|[-.])|codex)/.test(bare) ||
+    /^gemini-(2\.5|3|4|(flash|pro)-latest)/.test(bare) ||
     /^deepseek-(r1|v3\.1|v3\.2|v4|reasoner)/.test(bare) ||
     /^(qwen3|qwq)/.test(bare) ||
     /^glm-(4\.7|5)/.test(bare) ||
     /^(grok-4|grok-build)/.test(bare) ||
-    /^(kimi-k2|minimax-m[23])/.test(bare) ||
+    /^(kimi-k[23]|minimax-m[23]|mimo-v2|magistral|(nvidia-)?nemotron-3)/.test(bare) ||
     /(reasoning|thinking)/.test(bare)
   ) {
     return true;
@@ -78,6 +78,8 @@ export function variantsFor(protocol, reasoning) {
 
 const BRAND_CASING = new Map([
   ["gpt", "GPT"],
+  ["openai", "OpenAI"],
+  ["nvidia", "NVIDIA"],
   ["claude", "Claude"],
   ["gemini", "Gemini"],
   ["deepseek", "DeepSeek"],
@@ -92,6 +94,7 @@ const BRAND_CASING = new Map([
   ["gemma", "Gemma"],
   ["oss", "OSS"],
   ["ocr", "OCR"],
+  ["vl", "VL"],
   ["r1", "R1"],
   ["pro", "Pro"],
   ["flash", "Flash"],
@@ -225,9 +228,24 @@ export function buildConfigModels(baseURL = DEFAULT_BASE_URL, opts = {}) {
   return out;
 }
 
+function extractRate(raw) {
+  const tm = raw?.tok_multiplier;
+  let candidate;
+  if (typeof tm === "number") {
+    candidate = tm;
+  } else if (tm && typeof tm === "object") {
+    candidate = tm.out ?? tm.in ?? tm.cache;
+  }
+  const n = Number(candidate);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  return Math.round(n * 100) / 100;
+}
+
 export function transformCatalogModels(rawList, baseURL = DEFAULT_BASE_URL, opts = {}) {
   const models = {};
   if (!Array.isArray(rawList)) return models;
+
+  const useCheapest = String(opts?.providerRouting || "").toLowerCase() === "cheapest";
 
   for (const raw of rawList) {
     if (!isEligibleModel(raw, opts)) continue;
@@ -240,8 +258,10 @@ export function transformCatalogModels(rawList, baseURL = DEFAULT_BASE_URL, opts
     const context = positiveInt(raw.context_window, isSearch ? 32768 : 128000);
     const output = positiveInt(raw.max_output, isSearch ? 8192 : 16384);
 
-    const priceIn = finiteNonNeg(raw.price_in_per_m, 0);
-    const priceOut = finiteNonNeg(raw.price_out_per_m, 0);
+    const rawIn = useCheapest && raw.cheapest_price_in_per_m != null ? raw.cheapest_price_in_per_m : raw.price_in_per_m;
+    const rawOut = useCheapest && raw.cheapest_price_out_per_m != null ? raw.cheapest_price_out_per_m : raw.price_out_per_m;
+    const priceIn = finiteNonNeg(rawIn, 0);
+    const priceOut = finiteNonNeg(rawOut, 0);
     const priceCache = finiteNonNeg(raw.price_cache_per_m, priceIn);
     const isFree =
       raw.is_free === true ||
@@ -274,12 +294,9 @@ export function transformCatalogModels(rawList, baseURL = DEFAULT_BASE_URL, opts
 
     if (isFree) {
       model.free = true;
-    } else if (
-      typeof raw.tok_multiplier === "number" &&
-      Number.isFinite(raw.tok_multiplier) &&
-      raw.tok_multiplier > 0
-    ) {
-      model.rate = raw.tok_multiplier;
+    } else {
+      const rate = extractRate(raw);
+      if (rate !== undefined) model.rate = rate;
     }
 
     models[id] = model;

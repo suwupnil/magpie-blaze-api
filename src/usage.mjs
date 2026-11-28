@@ -1,4 +1,5 @@
 import { DEFAULT_BASE_URL } from "./constants.mjs";
+import { classifyAuthError } from "./fetch.mjs";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DAY_S = 86_400;
@@ -62,7 +63,11 @@ export function parseUsagePayload(raw, now = Date.now()) {
   const balanceUsd = num(
     u.balance_usd ?? u.balanceUsd ?? u.payg_balance_usd ?? u.paygBalanceUsd ?? u.balance,
   );
-  const plan = formatPlan(u.plan ?? u.plan_name ?? u.planName ?? u.tier, balanceUsd);
+  const rawPlan =
+    typeof u.plan === "object" && u.plan !== null
+      ? (u.plan.name ?? u.plan.id ?? u.plan.tier)
+      : (u.plan ?? u.plan_name ?? u.planName ?? u.tier);
+  const plan = formatPlan(rawPlan, balanceUsd);
   const user = str(u.email ?? u.user ?? u.username ?? u.account_id ?? u.accountId ?? u.key_name ?? u.keyName);
   const until = str(u.plan_expires_at ?? u.planExpiresAt ?? u.until ?? u.expires_at ?? u.expiresAt);
 
@@ -116,6 +121,14 @@ export function parseUsagePayload(raw, now = Date.now()) {
       resetsAt,
       aside: true,
     });
+  } else if (tokensUsed !== undefined && tokensUsed > 0) {
+    windows.push({
+      name: "Daily tokens",
+      display: `${formatCompact(tokensUsed)} used today`,
+      span: DAY_S,
+      resetsAt,
+      aside: true,
+    });
   }
 
   const rpmLimit = num(u.rpm ?? u.rpm_limit ?? u.rpmLimit);
@@ -131,7 +144,15 @@ export function parseUsagePayload(raw, now = Date.now()) {
     });
   }
 
-  const vaultTokens = num(u.vault_tokens ?? u.vaultTokens);
+  const vaultTokens = num(
+    u.vault_tokens ??
+      u.vaultTokens ??
+      u.vault_balance ??
+      u.vaultBalance ??
+      u.bank_tokens ??
+      u.bankTokens ??
+      u.token_vault?.balance,
+  );
   if (vaultTokens !== undefined && vaultTokens > 0) {
     windows.push({
       name: "Token vault",
@@ -141,7 +162,14 @@ export function parseUsagePayload(raw, now = Date.now()) {
     });
   }
 
-  const tokensV2 = num(u.tokens_v2_balance ?? u.tokensV2Balance);
+  const tokensV2 = num(
+    u.tokens_v2_balance ??
+      u.tokensV2Balance ??
+      u.tokv2_balance ??
+      u.tokv2Balance ??
+      u.tokens_v2?.balance ??
+      u.tokv2?.balance,
+  );
   if (tokensV2 !== undefined && tokensV2 > 0) {
     windows.push({
       name: "Tokens V2",
@@ -210,11 +238,24 @@ export async function fetchBlazeUsage({
     };
   }
 
-  if (res.status === 401) {
-    const msg = await readErrorMessage(res);
+  if (res.status === 401 || res.status === 403) {
+    const rawText = await res.text().catch(() => "");
+    const signIn = classifyAuthError(res.status, rawText);
+    let msg = rawText.trim().slice(0, 300);
+    if (rawText) {
+      try {
+        const parsed = JSON.parse(rawText);
+        const extracted = parsed?.error?.message ?? parsed?.message ?? parsed?.error;
+        if (typeof extracted === "string" && extracted.trim()) msg = extracted.trim().slice(0, 300);
+      } catch {}
+    }
     return {
-      error: msg || "Invalid or expired BlazeAPI key",
-      signIn: "expired",
+      error:
+        msg ||
+        (signIn === "expired"
+          ? "Invalid or expired BlazeAPI key"
+          : `BlazeAPI answered HTTP ${res.status}`),
+      signIn,
       windows: [],
     };
   }

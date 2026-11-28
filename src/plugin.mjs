@@ -6,7 +6,7 @@ import {
   PROVIDER_NAME,
   SDK,
 } from "./constants.mjs";
-import { createBlazeFetch } from "./fetch.mjs";
+import { createBlazeFetch, sanitizeProviderRouting } from "./fetch.mjs";
 import {
   buildConfigModels,
   fetchBlazeModels,
@@ -53,8 +53,9 @@ function effectiveOptions(auth, provider, pluginOpts, defaultBaseURL) {
   const protocol =
     pluginOpts.protocol === "chat" || meta.protocol === "chat" ? "chat" : "auto";
 
-  const routing = String(meta.providerRouting ?? pluginOpts.providerRouting ?? "").toLowerCase();
-  const providerRouting = routing === "cheapest" || routing === "fastest" ? routing : "";
+  const providerRouting = sanitizeProviderRouting(
+    String(meta.providerRouting ?? pluginOpts.providerRouting ?? ""),
+  );
 
   return {
     baseURL,
@@ -107,7 +108,7 @@ export async function BlazeApiPlugin(input = {}, options = {}) {
         {
           type: "api",
           label: "BlazeAPI Key",
-          placeholder: "blaze-…",
+          placeholder: "sk-…",
         },
         {
           type: "api",
@@ -117,7 +118,7 @@ export async function BlazeApiPlugin(input = {}, options = {}) {
               type: "password",
               key: "apiKey",
               message: "BlazeAPI API key",
-              placeholder: "blaze-…",
+              placeholder: "sk-…",
               validate: (v) => (v && v.trim() ? undefined : "API key is required"),
             },
             {
@@ -230,11 +231,15 @@ export async function BlazeApiPlugin(input = {}, options = {}) {
               metadata.baseURL = customBaseURL;
             }
             if (plan) metadata.plan = plan;
+            if (user && user.includes("@")) metadata.email = user;
 
             return {
               type: "success",
               key: apiKey,
               accountId,
+              uid: fingerprint(apiKey),
+              account: accountId,
+              ...(user && user.includes("@") ? { email: user } : {}),
               metadata,
             };
           },
@@ -285,7 +290,7 @@ export async function BlazeApiPlugin(input = {}, options = {}) {
         if (!apiKey) return provider.models;
 
         const acc = effectiveOptions(auth, provider, mergedOpts, defaultBaseURL);
-        const cacheKey = `${acc.baseURL}\0${acc.scope}\0${acc.protocol}\0${fingerprint(apiKey)}`;
+        const cacheKey = `${acc.baseURL}\0${acc.scope}\0${acc.protocol}\0${acc.providerRouting}\0${acc.includeSearchModels}\0${acc.includeTokV2}\0${acc.includeFree}\0${acc.includeUnavailable}\0${fingerprint(apiKey)}`;
 
         try {
           const { models } = await fetchBlazeModels({

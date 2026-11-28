@@ -30,13 +30,24 @@ function withSignInHeader(res, bodyText, signIn) {
   });
 }
 
-function classifyAuthError(status, bodyText) {
+export function sanitizeProviderRouting(raw) {
+  if (typeof raw !== "string") return "";
+  const cleaned = raw.replace(/[\r\n]+/g, "").trim();
+  if (!cleaned) return "";
+  // Allow BlazeAPI routing markers ("cheapest", "fastest", "best") or comma-separated provider IDs.
+  if (!/^[a-z0-9._-]+(?:\s*,\s*[a-z0-9._-]+)*$/i.test(cleaned)) return "";
+  return cleaned.replace(/\s*,\s*/g, ",");
+}
+
+export function classifyAuthError(status, bodyText) {
   const lower = String(bodyText || "").toLowerCase();
   if (status === 401) {
     const mentionsModelOnly =
       (lower.includes("model_not_found") ||
         lower.includes("not available on your plan") ||
-        lower.includes("model is not available")) &&
+        lower.includes("model is not available") ||
+        lower.includes("unknown model") ||
+        lower.includes("模型不支持")) &&
       !/(api[\s_-]?key|token|auth|credential|unauthorized|revoked|expired)/.test(lower);
     return mentionsModelOnly ? "kept" : "expired";
   }
@@ -54,6 +65,7 @@ export function createBlazeFetch({
   providerRouting = "",
   fetchImpl = fetch,
 } = {}) {
+  const routingHeader = sanitizeProviderRouting(providerRouting);
   return async function blazeFetch(input, init = {}) {
     const req = typeof Request !== "undefined" && input instanceof Request ? input : null;
     const urlStr = urlStringOf(input);
@@ -70,11 +82,8 @@ export function createBlazeFetch({
       headers.set("authorization", `Bearer ${apiKey}`);
     }
 
-    if (
-      (providerRouting === "cheapest" || providerRouting === "fastest") &&
-      !headers.has("x-blaze-provider")
-    ) {
-      headers.set("x-blaze-provider", providerRouting);
+    if (routingHeader && !headers.has("x-blaze-provider")) {
+      headers.set("x-blaze-provider", routingHeader);
     }
 
     const nextInit = {
@@ -84,7 +93,13 @@ export function createBlazeFetch({
       ...(req && init?.signal === undefined ? { signal: req.signal } : {}),
     };
 
-    if (req && init?.body === undefined && req.method !== "GET" && req.method !== "HEAD") {
+    if (
+      req &&
+      init?.body === undefined &&
+      req.body !== null &&
+      req.method !== "GET" &&
+      req.method !== "HEAD"
+    ) {
       nextInit.body = await req.arrayBuffer();
     }
 

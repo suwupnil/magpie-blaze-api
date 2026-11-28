@@ -59,7 +59,7 @@ test("entry exports conform to Magpie, OpenCode 1.x, and OpenCode 2.x", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   assert.equal(pkg.main, "./opencode.mjs");
   assert.equal(pkg.exports["."], "./opencode2.mjs");
-  assert.equal(pkg.exports["./server"], "./opencode.mjs");
+  assert.equal(pkg.exports["./server"], undefined);
   assert.ok(pkg.magpie.icon.startsWith("data:image/svg+xml"));
   assert.ok(Buffer.byteLength(pkg.magpie.icon, "utf8") < 1024 * 1024);
 });
@@ -91,6 +91,10 @@ test("protocolForModel and isReasoningModel classify BlazeAPI families", () => {
   assert.equal(isReasoningModel("claude-sonnet-5"), true);
   assert.equal(isReasoningModel("gpt-5.4"), true);
   assert.equal(isReasoningModel("gemini-2.5-flash"), true);
+  assert.equal(isReasoningModel("kimi-k3"), true);
+  assert.equal(isReasoningModel("openai-gpt-oss-120b"), true);
+  assert.equal(isReasoningModel("magistral-small-2509"), true);
+  assert.equal(isReasoningModel("nvidia-nemotron-3-nano-30b-a3b"), true);
   assert.equal(isReasoningModel("grok-4.20-0309-reasoning"), true);
   assert.equal(isReasoningModel("grok-4.20-0309-non-reasoning"), false);
   assert.equal(isReasoningModel("tavily-search"), false);
@@ -101,6 +105,8 @@ test("formatModelName formats BlazeAPI model IDs cleanly", () => {
   assert.equal(formatModelName("claude-opus-5-5"), "Claude Opus 5.5");
   assert.equal(formatModelName("free/deepseek-v4.1-flash"), "DeepSeek V4.1 Flash (Free)");
   assert.equal(formatModelName("tokv2/claude-sonnet-5"), "Claude Sonnet 5 (TokV2)");
+  assert.equal(formatModelName("openai-gpt-oss-120b"), "OpenAI GPT OSS 120b");
+  assert.equal(formatModelName("nvidia-nemotron-3-nano-30b-a3b"), "NVIDIA Nemotron 3 Nano 30b A3b");
 });
 
 test("config hook populates seed catalog without overwriting existing user config", async () => {
@@ -145,6 +151,8 @@ test("transformCatalogModels filters types, status, scopes, pricing, and prototy
       price_in_per_m: 0.72,
       price_out_per_m: 3.6,
       price_cache_per_m: 0.612,
+      cheapest_price_in_per_m: 0.5,
+      cheapest_price_out_per_m: 2.5,
     },
     {
       id: "tokv2/claude-sonnet-5",
@@ -158,7 +166,7 @@ test("transformCatalogModels filters types, status, scopes, pricing, and prototy
       is_free: false,
       price_in_per_m: 0,
       price_out_per_m: 0,
-      tok_multiplier: 1.5,
+      tok_multiplier: { in: 2.8799999999999994, out: 4.8, cache: 2.8799999999999994 },
     },
     {
       id: "free/deepseek-v4.1-flash",
@@ -202,10 +210,17 @@ test("transformCatalogModels filters types, status, scopes, pricing, and prototy
   assert.equal(all["claude-opus-5-5"].cost.cache.read, 0.612);
   assert.equal(all["claude-opus-5-5"].free, undefined);
   assert.equal(all["tokv2/claude-sonnet-5"].free, undefined);
-  assert.equal(all["tokv2/claude-sonnet-5"].rate, 1.5);
+  assert.equal(all["tokv2/claude-sonnet-5"].rate, 4.8);
   assert.equal(all["free/deepseek-v4.1-flash"].free, true);
   assert.equal(all["tavily-search"].api.npm, SDK.chat);
   assert.equal(all["tavily-search"].capabilities.toolcall, false);
+
+  const cheapest = transformCatalogModels(raw, DEFAULT_BASE_URL, {
+    scope: "all",
+    providerRouting: "cheapest",
+  });
+  assert.equal(cheapest["claude-opus-5-5"].cost.input, 0.5);
+  assert.equal(cheapest["claude-opus-5-5"].cost.output, 2.5);
 
   const avail = transformCatalogModels(raw, DEFAULT_BASE_URL, { scope: "available" });
   assert.equal("claude-opus-5-5" in avail, false);
@@ -252,6 +267,17 @@ test("parseUsagePayload maps PAYG, free tier, unlimited, RPM, vault, and tokens_
   const unlim = parseUsagePayload({ plan: "pro", unlimited: true, tokens_used_today: 420000 }, now);
   assert.equal(unlim.plan, "Pro");
   assert.match(unlim.windows[0].display, /unlimited/);
+
+  const nested = parseUsagePayload(
+    { plan: { name: "ultra" }, tokens_used_today: 9500, tokv2_balance: 120000, bank_tokens: 30000 },
+    now,
+  );
+  assert.equal(nested.plan, "Ultra");
+  assert.equal(nested.windows[0].display, "9.5k used today");
+  assert.equal(nested.windows[1].name, "Token vault");
+  assert.equal(nested.windows[1].balance, 30000);
+  assert.equal(nested.windows[2].name, "Tokens V2");
+  assert.equal(nested.windows[2].balance, 120000);
 });
 
 test("full integration with mock BlazeAPI HTTP server (auth, loader, fetch, usage, models, failover)", async () => {
@@ -394,7 +420,11 @@ test("full integration with mock BlazeAPI HTTP server (auth, loader, fetch, usag
     assert.equal(goodAuth.type, "success");
     assert.equal(goodAuth.key, "blaze-good-key");
     assert.equal(goodAuth.accountId, "ada@blazeapi.org");
+    assert.equal(goodAuth.email, "ada@blazeapi.org");
+    assert.equal(goodAuth.account, "ada@blazeapi.org");
+    assert.ok(goodAuth.uid);
     assert.equal(goodAuth.metadata.scope, "free");
+    assert.equal(goodAuth.metadata.email, "ada@blazeapi.org");
 
     const accountAuth = {
       type: "api",
@@ -481,6 +511,16 @@ test("full integration with mock BlazeAPI HTTP server (auth, loader, fetch, usag
     });
     assert.equal(badRes.status, 401);
     assert.equal(badRes.headers.get("x-magpie-sign-in"), "expired");
+
+    // Provider routing supports explicit provider lists ("sirius,cosmos") & "best"
+    const customRoutingHooks = await BlazeApiPlugin({}, { baseURL: mock.baseURL, providerRouting: "sirius, cosmos" });
+    const customLoaded = await customRoutingHooks.auth.loader(async () => accountAuth, providerObj);
+    await customLoaded.fetch(`${mock.baseURL}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "free/deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }] }),
+    });
+    assert.equal(requests.at(-1).headers["x-blaze-provider"], "sirius,cosmos");
   } finally {
     await mock.close();
   }
